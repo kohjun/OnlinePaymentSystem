@@ -53,6 +53,18 @@ public class PaymentRecord {
     @Column(columnDefinition = "TEXT")
     private String failureReason;
 
+    @Column(name = "virtual_account_bank", length = 60)
+    private String virtualAccountBank;
+
+    @Column(name = "virtual_account_number", length = 100)
+    private String virtualAccountNumber;
+
+    @Column(name = "virtual_account_due_date")
+    private LocalDateTime virtualAccountDueDate;
+
+    @Column(name = "pg_fee_amount", precision = 19, scale = 2)
+    private BigDecimal pgFeeAmount;
+
     private LocalDateTime processedAt;
 
     @Column(nullable = false)

@@ -65,6 +65,26 @@ public class SellerPayoutTransfer {
     @Column(name = "completed_at")
     private LocalDateTime completedAt;
 
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "schedule_type", nullable = false, length = 20)
+    private PayoutScheduleType scheduleType = PayoutScheduleType.SCHEDULED;
+
+    @Column(name = "payout_date")
+    private java.time.LocalDate payoutDate;
+
+    @Column(name = "transaction_description", length = 100)
+    private String transactionDescription;
+
+    @Column(name = "provider_status", length = 40)
+    private String providerStatus;
+
+    @Column(name = "last_checked_at")
+    private LocalDateTime lastCheckedAt;
+
+    @Column(name = "raw_receipt_ref", length = 500)
+    private String rawReceiptRef;
+
     @PrePersist
     void onCreate() {
         LocalDateTime now = LocalDateTime.now();

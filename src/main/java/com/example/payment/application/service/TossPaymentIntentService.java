@@ -55,7 +55,7 @@ public class TossPaymentIntentService {
 
     private static final int INTENT_TTL_MINUTES = 10;
     private static final Set<SaleType> DIRECT_CHECKOUT_TYPES = Set.of(SaleType.FIXED_PRICE, SaleType.DROP);
-    private static final Set<String> ACTIVE_INTENT_STATUSES = Set.of("READY", "AUTHENTICATED", "PENDING", "UNKNOWN");
+    private static final Set<String> ACTIVE_INTENT_STATUSES = Set.of("READY", "AUTHENTICATED", "WAITING_FOR_DEPOSIT", "PENDING", "UNKNOWN");
     private static final DefaultRedisScript<Long> RELEASE_LOCK_SCRIPT = new DefaultRedisScript<>(
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
             Long.class
@@ -79,6 +79,12 @@ public class TossPaymentIntentService {
     private final TossIntentStateWriter stateWriter;
     private final RedisTemplate<String, Object> redisTemplate;
     private final CheckoutRedirectPolicy redirectPolicy;
+    private com.example.payment.infrastructure.gateway.TossPaymentsGateway tossPaymentsGateway;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTossPaymentsGateway(com.example.payment.infrastructure.gateway.TossPaymentsGateway tossPaymentsGateway) {
+        this.tossPaymentsGateway = tossPaymentsGateway;
+    }
 
     /**
      * 결제창을 열 수 있는 상태인지 먼저 확인한다.
@@ -288,6 +294,9 @@ public class TossPaymentIntentService {
                 .orElseThrow(() -> new IllegalArgumentException("TOSS_PAYMENT_INTENT_NOT_FOUND"));
 
         validateConfirm(request, intent);
+        if ("WAITING_FOR_DEPOSIT".equals(intent.getStatus())) {
+            return recoverIntent(intent);
+        }
         if (hasText(intent.getResponseBody())) return readResponse(intent.getResponseBody());
         if (hasText(intent.getWorkflowId())) return getIntentStatus(intent.getIntentId());
         // 차단 이전에 만들어진 일반 intent도 Toss 승인 전에 막는다.
@@ -353,7 +362,27 @@ public class TossPaymentIntentService {
 
             intent = stateWriter.authenticate(request);
 
-            CompleteReservationRequest completeRequest = toCompleteReservationRequest(intent);
+            if ("VIRTUAL_ACCOUNT".equalsIgnoreCase(intent.getPaymentMethod()) && tossPaymentsGateway != null) {
+            com.example.payment.application.dto.PaymentGatewayResult vaResult = tossPaymentsGateway.processPayment(
+                    com.example.payment.application.dto.PaymentGatewayRequest.builder()
+                            .paymentId(intent.getOrderId())
+                            .idempotencyKey(intent.getIdempotencyKey() + ":va-issue")
+                            .customerId(intent.getCustomerId())
+                            .amount(intent.getAmount())
+                            .currency(intent.getCurrency())
+                            .method(intent.getPaymentMethod())
+                            .orderName(intent.getOrderName())
+                            .tossPaymentKey(intent.getPaymentKey())
+                            .tossOrderId(intent.getOrderId())
+                            .tossIntentId(intent.getIntentId())
+                            .build()
+            );
+            if (vaResult != null
+                    && vaResult.observation() == com.example.payment.application.dto.PaymentGatewayResult.Observation.WAITING_FOR_DEPOSIT) {
+                return persistWaitingForDeposit(intent, vaResult);
+            }
+        }
+        CompleteReservationRequest completeRequest = toCompleteReservationRequest(intent);
             CompleteReservationResponse response = completeReservationGateway.processCompleteReservation(completeRequest);
 
             intent.setWorkflowId(response.getWorkflowId());
@@ -393,7 +422,7 @@ public class TossPaymentIntentService {
 
     public int reconcileRecoverableIntents(LocalDateTime cutoff) {
         List<TossPaymentIntent> intents = repository.findRecoverableIntents(
-                Set.of("AUTHENTICATED", "PENDING", "UNKNOWN"),
+                Set.of("AUTHENTICATED", "WAITING_FOR_DEPOSIT", "PENDING", "UNKNOWN"),
                 cutoff
         );
         int recovered = 0;
@@ -404,6 +433,69 @@ public class TossPaymentIntentService {
             }
         }
         return recovered;
+    }
+
+    @Transactional
+    public void recordWaitingForDepositFromProvider(com.example.payment.application.dto.PaymentGatewayResult observed) {
+        if (observed == null) {
+            return;
+        }
+        TossPaymentIntent intent = hasText(observed.getTransactionId())
+                ? repository.findByPaymentKey(observed.getTransactionId()).orElse(null)
+                : null;
+        if (intent == null && hasText(observed.getOrderId())) {
+            intent = repository.findByOrderId(observed.getOrderId()).orElse(null);
+        }
+        if (intent != null && !"SUCCESS".equals(intent.getStatus())) {
+            persistWaitingForDeposit(intent, observed);
+        }
+    }
+
+    private CompleteReservationResponse persistWaitingForDeposit(
+            TossPaymentIntent intent,
+            com.example.payment.application.dto.PaymentGatewayResult result
+    ) {
+        CompleteReservationResponse waiting = CompleteReservationResponse.waitingForDeposit(
+                intent.getInventoryReservationId(),
+                intent.getOrderId(),
+                null,
+                hasText(result.getTransactionId()) ? result.getTransactionId() : intent.getPaymentKey(),
+                intent.getProductId(),
+                intent.getQuantity(),
+                intent.getAmount(),
+                intent.getCurrency(),
+                result.getVirtualAccountBank(),
+                result.getVirtualAccountNumber(),
+                result.getVirtualAccountDueDate(),
+                result.getDepositorName()
+        );
+        TossPaymentIntent updated = stateWriter.recordWaitingForDeposit(
+                intent.getIntentId(),
+                result.getTransactionId(),
+                result.getVirtualAccountBank(),
+                result.getVirtualAccountNumber(),
+                result.getVirtualAccountDueDate(),
+                result.getDepositorName(),
+                waiting
+        );
+        return toWaitingForDepositResponse(updated);
+    }
+
+    private CompleteReservationResponse toWaitingForDepositResponse(TossPaymentIntent intent) {
+        return CompleteReservationResponse.waitingForDeposit(
+                intent.getInventoryReservationId(),
+                intent.getOrderId(),
+                null,
+                intent.getPaymentKey(),
+                intent.getProductId(),
+                intent.getQuantity(),
+                intent.getAmount(),
+                intent.getCurrency(),
+                intent.getVirtualAccountBank(),
+                intent.getVirtualAccountNumber(),
+                intent.getVirtualAccountDueDate(),
+                intent.getDepositorName()
+        );
     }
 
     public CompleteReservationResponse recoverIntentByProviderReference(String paymentKey, String orderId) {
@@ -435,6 +527,30 @@ public class TossPaymentIntentService {
     }
 
     private CompleteReservationResponse recoverIntent(TossPaymentIntent intent) {
+        if ("WAITING_FOR_DEPOSIT".equals(intent.getStatus())) {
+            if (tossPaymentsGateway != null && hasText(intent.getPaymentKey())) {
+                com.example.payment.application.dto.PaymentGatewayResult observed =
+                        tossPaymentsGateway.getPaymentStatus(intent.getPaymentKey());
+                if (observed != null
+                        && observed.observation() == com.example.payment.application.dto.PaymentGatewayResult.Observation.WAITING_FOR_DEPOSIT) {
+                    return persistWaitingForDeposit(intent, observed);
+                }
+                if (observed != null
+                        && observed.observation() == com.example.payment.application.dto.PaymentGatewayResult.Observation.REJECTED) {
+                    return CompleteReservationResponse.builder()
+                            .status("CANCELLED")
+                            .phase("CANCELLED")
+                            .message(observed.getErrorMessage())
+                            .build();
+                }
+                if (observed == null
+                        || observed.observation() != com.example.payment.application.dto.PaymentGatewayResult.Observation.APPROVED) {
+                    return toWaitingForDepositResponse(intent);
+                }
+            } else {
+                return toWaitingForDepositResponse(intent);
+            }
+        }
         CompleteReservationResponse response = null;
         if (hasText(intent.getWorkflowId())) {
             response = refreshWorkflowStatus(intent);
@@ -762,6 +878,11 @@ public class TossPaymentIntentService {
                 .successUrl(intent.getSuccessUrl())
                 .failUrl(intent.getFailUrl())
                 .status(intent.getStatus())
+                .paymentMethod(intent.getPaymentMethod())
+                .virtualAccountBank(intent.getVirtualAccountBank())
+                .virtualAccountNumber(intent.getVirtualAccountNumber())
+                .virtualAccountDueDate(intent.getVirtualAccountDueDate())
+                .depositorName(intent.getDepositorName())
                 .expiresAt(intent.getExpiresAt())
                 .build();
     }

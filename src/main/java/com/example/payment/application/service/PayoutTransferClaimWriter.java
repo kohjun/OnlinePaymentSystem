@@ -32,7 +32,12 @@ public class PayoutTransferClaimWriter {
         var transfer = transfers.saveAndFlush(SellerPayoutTransfer.builder()
                 .transferId("PTR-" + UUID.randomUUID()).payoutId(payoutId).idempotencyKey(key)
                 .amount(payout.getNetAmount()).currency("KRW").provider(provider)
+                .scheduleType(payout.getScheduleType() != null ? payout.getScheduleType() : com.example.payment.domain.model.marketplace.PayoutScheduleType.SCHEDULED)
+                .payoutDate(payout.getScheduledPayoutDate())
+                .transactionDescription("EverySale 정산 (" + payout.getSourceId() + ")")
+                .providerStatus("REQUESTED")
                 .status(PayoutTransferStatus.PROCESSING).attemptCount(1)
+                .lastCheckedAt(LocalDateTime.now())
                 .createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build());
         return new Claim(transfer, true);
     }
@@ -49,9 +54,12 @@ public class PayoutTransferClaimWriter {
             result = SellerPayoutTransferGateway.TransferResult.unknown("PAYOUT_RESPONSE_MISMATCH");
         }
         transfer.setStatus(result.status());
+        transfer.setLastCheckedAt(LocalDateTime.now());
         if (result.providerTransferId() != null) transfer.setProviderTransferId(result.providerTransferId());
         transfer.setFailureReason(result.failureReason());
         if (result.status() == PayoutTransferStatus.SUCCEEDED) {
+            transfer.setProviderStatus("COMPLETED");
+            transfer.setRawReceiptRef(result.providerTransferId());
             transfer.setCompletedAt(LocalDateTime.now());
             boolean clear = payout.getStatus() == SellerPayoutStatus.READY_FOR_RELEASE;
             if (order != null) {
@@ -61,6 +69,12 @@ public class PayoutTransferClaimWriter {
             payout.setStatus(clear ? SellerPayoutStatus.RELEASED : SellerPayoutStatus.RECOVERY_REQUIRED);
             payout.setReleasedAt(LocalDateTime.now());
             payouts.save(payout);
+        } else if (result.status() == PayoutTransferStatus.PROCESSING) {
+            transfer.setProviderStatus("IN_PROGRESS");
+        } else if (result.status() == PayoutTransferStatus.FAILED) {
+            transfer.setProviderStatus("FAILED");
+        } else {
+            transfer.setProviderStatus("UNKNOWN");
         }
         return transfers.saveAndFlush(transfer);
     }

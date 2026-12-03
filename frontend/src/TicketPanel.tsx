@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Clock3, Loader2, LockKeyhole, Ticket, Users } from 'lucide-react';
 import { api } from './api';
-import type { MarketplaceEvent, QueueStatus, TicketSeatMap } from './types';
+import type { MarketplaceEvent, PaymentMethodChoice, QueueStatus, TicketSeatMap } from './types';
 
 interface Props {
   event: MarketplaceEvent;
   checkoutBusy: boolean;
-  checkout: (seatId: string) => Promise<void>;
+  checkout: (seatId: string, paymentMethod?: PaymentMethodChoice) => Promise<void>;
   notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -14,6 +14,7 @@ export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
   const [queue, setQueue] = useState<QueueStatus>();
   const [seatMap, setSeatMap] = useState<TicketSeatMap>();
   const [selectedSeatId, setSelectedSeatId] = useState<string>();
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodChoice>('CREDIT_CARD');
   const [seatBusy, setSeatBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
 
@@ -126,8 +127,25 @@ export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
       <div><CheckCircle2 /><div><span>선택 좌석</span><strong>{selectedSeat.label}</strong></div></div>
       <span className="hold-timer"><Clock3 />{formatHoldTime(holdRemaining)}</span>
     </div>}
+    <div className="payment-method-picker" role="group" aria-label="결제 수단 선택">
+      {([
+        ['CREDIT_CARD', '신용·체크카드'],
+        ['BANK_TRANSFER', '계좌이체'],
+        ['VIRTUAL_ACCOUNT', '가상계좌'],
+        ['TOSS_PAY', '토스페이'],
+      ] as [PaymentMethodChoice, string][]).map(([method, label]) => (
+        <button
+          key={method}
+          type="button"
+          className={`chip-button${paymentMethod === method ? ' is-selected' : ''}`}
+          aria-pressed={paymentMethod === method}
+          onClick={() => setPaymentMethod(method)}
+          disabled={checkoutBusy}
+        >{label}</button>
+      ))}
+    </div>
     <button className="primary-button" disabled={!selectedSeat || seatBusy || checkoutBusy || holdRemaining === 0}
-      onClick={() => selectedSeat && void checkout(selectedSeat.seatId)}>
+      onClick={() => selectedSeat && void checkout(selectedSeat.seatId, paymentMethod)}>
       {checkoutBusy ? <Loader2 className="spin" /> : <LockKeyhole />} 선택 좌석 Toss 결제
     </button>
   </div>;

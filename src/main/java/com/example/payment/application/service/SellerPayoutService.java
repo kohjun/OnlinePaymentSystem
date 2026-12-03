@@ -1,25 +1,34 @@
 package com.example.payment.application.service;
 
+import com.example.payment.domain.model.marketplace.DisputeResolution;
+import com.example.payment.domain.model.marketplace.MarketplaceOrder;
+import com.example.payment.domain.model.marketplace.MarketplaceOrderStatus;
+import com.example.payment.domain.model.marketplace.PayoutScheduleType;
 import com.example.payment.domain.model.marketplace.SellerPayout;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccountStatus;
 import com.example.payment.domain.model.marketplace.SellerPayoutStatus;
-import com.example.payment.domain.model.marketplace.MarketplaceOrder;
-import com.example.payment.domain.model.marketplace.MarketplaceOrderStatus;
-import com.example.payment.domain.model.marketplace.DisputeResolution;
+import com.example.payment.domain.model.marketplace.SellerPayoutTransfer;
+import com.example.payment.domain.model.marketplace.SettlementStatement;
+import com.example.payment.domain.model.marketplace.SettlementStatementStatus;
 import com.example.payment.domain.repository.SellerPayoutAccountRepository;
 import com.example.payment.domain.repository.SellerPayoutRepository;
+import com.example.payment.domain.repository.SellerPayoutTransferRepository;
+import com.example.payment.domain.repository.SettlementStatementRepository;
 import com.example.payment.presentation.dto.response.SellerPayoutResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 public class SellerPayoutService {
@@ -29,6 +38,9 @@ public class SellerPayoutService {
     private final SellerPayoutRepository sellerPayoutRepository;
     private final SellerPayoutAccountRepository sellerPayoutAccountRepository;
     private final SellerPayoutTransferCoordinator payoutTransferCoordinator;
+    private SettlementFeePolicyService settlementFeePolicyService;
+    private SellerPayoutTransferRepository sellerPayoutTransferRepository;
+    private SettlementStatementRepository settlementStatementRepository;
 
     public SellerPayoutService(SellerPayoutRepository sellerPayoutRepository,
                                SellerPayoutAccountRepository sellerPayoutAccountRepository,
@@ -38,21 +50,52 @@ public class SellerPayoutService {
         this.payoutTransferCoordinator = payoutTransferCoordinator;
     }
 
+    @Autowired(required = false)
+    public void setSettlementDependencies(SettlementFeePolicyService settlementFeePolicyService,
+                                          SellerPayoutTransferRepository sellerPayoutTransferRepository,
+                                          SettlementStatementRepository settlementStatementRepository) {
+        this.settlementFeePolicyService = settlementFeePolicyService;
+        this.sellerPayoutTransferRepository = sellerPayoutTransferRepository;
+        this.settlementStatementRepository = settlementStatementRepository;
+    }
+
     @Transactional
     public void createHeldPayout(String sellerId, String sourceType, String sourceId, BigDecimal grossAmount) {
+        createHeldPayout(sellerId, sourceType, sourceId, grossAmount, null);
+    }
+
+    @Transactional
+    public void createHeldPayout(String sellerId,
+                                 String sourceType,
+                                 String sourceId,
+                                 BigDecimal grossAmount,
+                                 String paymentMethod) {
         if (sellerPayoutRepository.existsBySourceTypeAndSourceId(sourceType, sourceId)) {
             return;
         }
 
-        BigDecimal platformFee = grossAmount.multiply(PLATFORM_FEE_RATE).setScale(2, RoundingMode.HALF_UP);
+        SettlementFeePolicyService policy = settlementFeePolicyService != null
+                ? settlementFeePolicyService
+                : new SettlementFeePolicyService(PLATFORM_FEE_RATE, 1);
+        SettlementFeePolicyService.FeeBreakdown fees = policy.calculate(grossAmount, paymentMethod);
+        PayoutScheduleType scheduleType = PayoutScheduleType.SCHEDULED;
+
         sellerPayoutRepository.save(SellerPayout.builder()
                 .payoutId("PAYOUT-" + shortId())
                 .sellerId(sellerId)
                 .sourceType(sourceType)
                 .sourceId(sourceId)
-                .grossAmount(grossAmount)
-                .platformFee(platformFee)
-                .netAmount(grossAmount.subtract(platformFee))
+                .paymentMethod(fees.paymentMethod())
+                .grossAmount(fees.grossAmount())
+                .pgFee(fees.pgFee())
+                .pgFeeRate(fees.pgFeeRate())
+                .platformFee(fees.platformFee())
+                .platformFeeRate(fees.platformFeeRate())
+                .feeVat(fees.feeVat())
+                .netAmount(fees.netAmount())
+                .feePolicyVersion(fees.policyVersion())
+                .scheduleType(scheduleType)
+                .scheduledPayoutDate(policy.defaultScheduledPayoutDate(scheduleType))
                 .status(SellerPayoutStatus.HELD)
                 .createdAt(LocalDateTime.now())
                 .build());
@@ -63,7 +106,10 @@ public class SellerPayoutService {
         List<SellerPayout> payouts = status == null
                 ? sellerPayoutRepository.findBySellerIdOrderByCreatedAtDesc(sellerId)
                 : sellerPayoutRepository.findBySellerIdAndStatusOrderByCreatedAtDesc(sellerId, status);
-        return payouts.stream().map(this::toResponse).toList();
+        Map<String, SellerPayoutTransfer> transfersByPayout = loadTransfersByPayout(payouts);
+        return payouts.stream()
+                .map(payout -> toResponse(payout, transfersByPayout.get(payout.getPayoutId())))
+                .toList();
     }
 
     public SellerPayoutResponse releasePayout(String sellerId, String payoutId) {
@@ -76,6 +122,85 @@ public class SellerPayoutService {
         SellerPayout payout = sellerPayoutRepository.findById(payoutId)
                 .orElseThrow(() -> new IllegalArgumentException("Seller payout not found: " + payoutId));
         return release(payout);
+    }
+
+    public int releaseDueScheduledPayouts(LocalDate today) {
+        LocalDate effectiveDate = today != null ? today : LocalDate.now();
+        List<SellerPayout> due = sellerPayoutRepository.findByStatusAndScheduledPayoutDateLessThanEqualOrderByCreatedAtAsc(
+                SellerPayoutStatus.READY_FOR_RELEASE, effectiveDate);
+        int processed = 0;
+        for (SellerPayout payout : due) {
+            try {
+                if (sellerPayoutAccountRepository.existsBySellerIdAndStatus(
+                        payout.getSellerId(), SellerPayoutAccountStatus.VERIFIED)) {
+                    release(payout);
+                    processed++;
+                }
+            } catch (RuntimeException ignored) {
+                // Keep payout queued if seller account or gateway rejects/blocks.
+            }
+        }
+        return processed;
+    }
+
+    @Transactional
+    public SettlementStatement generateSellerStatement(String sellerId, LocalDate periodStart, LocalDate periodEnd) {
+        if (settlementStatementRepository == null) {
+            throw new IllegalStateException("Settlement statement repository is not configured");
+        }
+        LocalDate start = periodStart != null ? periodStart : LocalDate.now().withDayOfMonth(1);
+        LocalDate end = periodEnd != null ? periodEnd : LocalDate.now();
+        List<SellerPayout> released = sellerPayoutRepository
+                .findBySellerIdAndStatusAndReleasedAtBetweenOrderByReleasedAtAsc(
+                        sellerId, SellerPayoutStatus.RELEASED, start.atStartOfDay(), end.plusDays(1).atStartOfDay());
+
+        BigDecimal gross = BigDecimal.ZERO;
+        BigDecimal pgFee = BigDecimal.ZERO;
+        BigDecimal platformFee = BigDecimal.ZERO;
+        BigDecimal feeVat = BigDecimal.ZERO;
+        BigDecimal net = BigDecimal.ZERO;
+        for (SellerPayout payout : released) {
+            gross = gross.add(orZero(payout.getGrossAmount()));
+            pgFee = pgFee.add(orZero(payout.getPgFee()));
+            platformFee = platformFee.add(orZero(payout.getPlatformFee()));
+            feeVat = feeVat.add(orZero(payout.getFeeVat()));
+            net = net.add(orZero(payout.getNetAmount()));
+        }
+
+        SettlementStatement statement = settlementStatementRepository
+                .findBySellerIdAndPeriodStartAndPeriodEnd(sellerId, start, end)
+                .orElseGet(() -> SettlementStatement.builder()
+                        .statementId("STMT-" + shortId())
+                        .sellerId(sellerId)
+                        .periodStart(start)
+                        .periodEnd(end)
+                        .currency("KRW")
+                        .createdAt(LocalDateTime.now())
+                        .build());
+
+        statement.setPayoutCount(released.size());
+        statement.setGrossAmount(gross);
+        statement.setPgFeeAmount(pgFee);
+        statement.setPlatformFeeAmount(platformFee);
+        statement.setFeeVatAmount(feeVat);
+        statement.setNetAmount(net);
+        statement.setStatus(released.isEmpty() ? SettlementStatementStatus.GENERATED : SettlementStatementStatus.PAID);
+        SettlementStatement saved = settlementStatementRepository.save(statement);
+        for (SellerPayout payout : released) {
+            if (payout.getStatementId() == null) {
+                payout.setStatementId(saved.getStatementId());
+                sellerPayoutRepository.save(payout);
+            }
+        }
+        return saved;
+    }
+
+    @Transactional(readOnly = true)
+    public List<SettlementStatement> getSellerStatements(String sellerId) {
+        if (settlementStatementRepository == null) {
+            return List.of();
+        }
+        return settlementStatementRepository.findBySellerIdOrderByPeriodEndDescCreatedAtDesc(sellerId);
     }
 
     private SellerPayoutResponse release(SellerPayout payout) {
@@ -104,6 +229,9 @@ public class SellerPayoutService {
             throw new IllegalArgumentException("Payout cannot be marked ready from status " + payout.getStatus() + ": " + payout.getPayoutId());
         }
         payout.setStatus(SellerPayoutStatus.READY_FOR_RELEASE);
+        if (payout.getScheduledPayoutDate() == null) {
+            payout.setScheduledPayoutDate(LocalDate.now());
+        }
         return toResponse(sellerPayoutRepository.save(payout));
     }
 
@@ -197,18 +325,56 @@ public class SellerPayoutService {
     }
 
     private SellerPayoutResponse toResponse(SellerPayout payout) {
+        SellerPayoutTransfer transfer = sellerPayoutTransferRepository != null
+                ? sellerPayoutTransferRepository.findByPayoutId(payout.getPayoutId()).orElse(null)
+                : null;
+        return toResponse(payout, transfer);
+    }
+
+    private SellerPayoutResponse toResponse(SellerPayout payout, SellerPayoutTransfer transfer) {
         return SellerPayoutResponse.builder()
                 .payoutId(payout.getPayoutId())
                 .sellerId(payout.getSellerId())
                 .sourceType(payout.getSourceType())
                 .sourceId(payout.getSourceId())
+                .paymentMethod(payout.getPaymentMethod())
                 .grossAmount(payout.getGrossAmount())
+                .pgFee(orZero(payout.getPgFee()))
+                .pgFeeRate(orZero(payout.getPgFeeRate()))
                 .platformFee(payout.getPlatformFee())
+                .platformFeeRate(payout.getPlatformFeeRate() != null ? payout.getPlatformFeeRate() : PLATFORM_FEE_RATE)
+                .feeVat(orZero(payout.getFeeVat()))
                 .netAmount(payout.getNetAmount())
+                .feePolicyVersion(payout.getFeePolicyVersion())
+                .scheduleType(payout.getScheduleType())
+                .scheduledPayoutDate(payout.getScheduledPayoutDate())
+                .statementId(payout.getStatementId())
                 .status(payout.getStatus())
+                .transferStatus(transfer != null ? transfer.getStatus() : null)
+                .providerTransferId(transfer != null ? transfer.getProviderTransferId() : null)
+                .providerStatus(transfer != null ? transfer.getProviderStatus() : null)
+                .transferFailureReason(transfer != null ? transfer.getFailureReason() : null)
+                .transferCompletedAt(transfer != null ? transfer.getCompletedAt() : null)
                 .createdAt(payout.getCreatedAt())
                 .releasedAt(payout.getReleasedAt())
                 .build();
+    }
+
+    private Map<String, SellerPayoutTransfer> loadTransfersByPayout(List<SellerPayout> payouts) {
+        if (sellerPayoutTransferRepository == null || payouts == null || payouts.isEmpty()) {
+            return Map.of();
+        }
+        List<String> payoutIds = payouts.stream().map(SellerPayout::getPayoutId).toList();
+        return sellerPayoutTransferRepository.findByPayoutIdIn(payoutIds).stream()
+                .collect(Collectors.toMap(
+                        SellerPayoutTransfer::getPayoutId,
+                        t -> t,
+                        (first, second) -> second
+                ));
+    }
+
+    private BigDecimal orZero(BigDecimal value) {
+        return value != null ? value : BigDecimal.ZERO;
     }
 
     private String shortId() {

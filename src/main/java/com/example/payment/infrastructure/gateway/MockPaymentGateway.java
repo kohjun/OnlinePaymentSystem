@@ -75,7 +75,7 @@ public class MockPaymentGateway implements PaymentGatewayService {
             return false;
         }
         return switch (paymentMethod.toUpperCase().trim()) {
-            case "MOCK", "TEST", "CREDIT_CARD", "DEBIT_CARD", "TOSS_PAY", "BANK_TRANSFER", "MOBILE_PAY" -> true;
+            case "MOCK", "TEST", "CREDIT_CARD", "DEBIT_CARD", "TOSS_PAY", "BANK_TRANSFER", "VIRTUAL_ACCOUNT", "MOBILE_PAY" -> true;
             default -> false;
         };
     }

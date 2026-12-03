@@ -69,6 +69,7 @@ public class MarketplaceOrderService {
         boolean newlyPaid = order.getStatus() != MarketplaceOrderStatus.PAID;
         order.setSeatId(request.getSeatId());
         applyCheckoutResponse(order, request, response, authorizedAmount, isDigitalTicket(listing));
+        applyPaymentMethod(order, request, response);
         applyShippingSnapshot(order, request.getShippingInfo());
         MarketplaceOrder savedOrder = marketplaceOrderRepository.save(order);
         if (savedOrder.getStatus() == MarketplaceOrderStatus.PAID) {
@@ -76,7 +77,8 @@ public class MarketplaceOrderService {
                     savedOrder.getSellerId(),
                     "MARKETPLACE_ORDER",
                     savedOrder.getMarketplaceOrderId(),
-                    savedOrder.getAmount()
+                    savedOrder.getAmount(),
+                    savedOrder.getPaymentMethod()
             );
             if (newlyPaid) {
                 notifyOrderPaid(savedOrder);
@@ -134,6 +136,17 @@ public class MarketplaceOrderService {
         FulfillmentStatus previousStatus = order.getFulfillmentStatus();
         validateFulfillmentTransition(order, fulfillmentStatus, trackingCarrier, trackingNumber);
         order.setFulfillmentStatus(fulfillmentStatus);
+        if (order.getBuyerConfirmedAt() == null && order.getDisputedAt() == null) {
+            LocalDateTime confirmBase = LocalDateTime.now();
+            if (fulfillmentStatus == FulfillmentStatus.SHIPPED && order.getAutoConfirmAt() == null) {
+                order.setAutoConfirmAt(confirmBase.plusDays(7));
+            } else if (fulfillmentStatus == FulfillmentStatus.DELIVERED) {
+                LocalDateTime deliveredCutoff = confirmBase.plusDays(3);
+                if (order.getAutoConfirmAt() == null || deliveredCutoff.isBefore(order.getAutoConfirmAt())) {
+                    order.setAutoConfirmAt(deliveredCutoff);
+                }
+            }
+        }
         if (fulfillmentStatus == FulfillmentStatus.CANCELLED) {
             order.setStatus(MarketplaceOrderStatus.CANCELLED);
         }
@@ -570,6 +583,7 @@ public class MarketplaceOrderService {
                 .reservationId(order.getReservationId())
                 .orderId(order.getOrderId())
                 .paymentId(order.getPaymentId())
+                .paymentMethod(order.getPaymentMethod())
                 .workflowId(order.getWorkflowId())
                 .sourceId(order.getSourceId())
                 .seatId(order.getSeatId())
@@ -588,6 +602,7 @@ public class MarketplaceOrderService {
                 .trackingCarrier(order.getTrackingCarrier())
                 .trackingNumber(order.getTrackingNumber())
                 .buyerConfirmedAt(order.getBuyerConfirmedAt())
+                .autoConfirmAt(order.getAutoConfirmAt())
                 .disputedAt(order.getDisputedAt())
                 .disputeReason(order.getDisputeReason())
                 .disputeResolution(order.getDisputeResolution())
@@ -616,6 +631,48 @@ public class MarketplaceOrderService {
 
     private String trimToNull(String value) {
         return value == null || value.trim().isEmpty() ? null : value.trim();
+    }
+
+    @Transactional
+    public int autoConfirmDueOrders(LocalDateTime now) {
+        LocalDateTime cutoff = now != null ? now : LocalDateTime.now();
+        List<MarketplaceOrder> dueOrders = marketplaceOrderRepository
+                .findByStatusAndFulfillmentStatusInAndAutoConfirmAtBefore(
+                        MarketplaceOrderStatus.PAID,
+                        List.of(FulfillmentStatus.SHIPPED, FulfillmentStatus.DELIVERED),
+                        cutoff
+                );
+        int confirmed = 0;
+        for (MarketplaceOrder order : dueOrders) {
+            if (order.getBuyerConfirmedAt() != null || order.getDisputedAt() != null) {
+                continue;
+            }
+            order.setBuyerConfirmedAt(cutoff);
+            order.setFulfillmentStatus(FulfillmentStatus.DELIVERED);
+            order.setUpdatedAt(cutoff);
+            MarketplaceOrder saved = marketplaceOrderRepository.save(order);
+            sellerPayoutService.markReadyForRelease("MARKETPLACE_ORDER", saved.getMarketplaceOrderId());
+            confirmed++;
+        }
+        return confirmed;
+    }
+
+    private void applyPaymentMethod(MarketplaceOrder order,
+                                    MarketplaceCheckoutRequest request,
+                                    CompleteReservationResponse response) {
+        String method = response != null && response.getPayment() != null
+                ? response.getPayment().getPaymentMethod()
+                : null;
+        if (!hasText(method) && request != null && request.getPaymentInfo() != null) {
+            method = request.getPaymentInfo().getPaymentMethod();
+        }
+        if (hasText(method)) {
+            order.setPaymentMethod(method.trim().toUpperCase(java.util.Locale.ROOT));
+        }
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.trim().isEmpty();
     }
 
     private String shortId() {

@@ -3,7 +3,42 @@ import { ArrowLeft, CheckCircle2, ChevronLeft, ChevronRight, Flag, Gavel, Loader
 import { ApiError, api, openTossPayment } from './api';
 import { formatMoney } from './EventCard';
 import { TicketPanel } from './TicketPanel';
-import type { AuctionStatus, Identity, ListingMedia, MarketplaceEvent, RaffleStatus, SellerReview } from './types';
+import type { AuctionStatus, Identity, ListingMedia, MarketplaceEvent, PaymentMethodChoice, RaffleStatus, SellerReview } from './types';
+
+const PAYMENT_METHOD_OPTIONS: { value: PaymentMethodChoice; label: string; feeHint: string }[] = [
+  { value: 'CREDIT_CARD', label: '신용·체크카드', feeHint: 'PG 3.2%' },
+  { value: 'BANK_TRANSFER', label: '실시간 계좌이체', feeHint: 'PG 1.8%' },
+  { value: 'VIRTUAL_ACCOUNT', label: '가상계좌 (무통장)', feeHint: '400원' },
+  { value: 'TOSS_PAY', label: '토스페이', feeHint: 'PG 3.0%' },
+];
+
+function PaymentMethodSelector({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: PaymentMethodChoice;
+  onChange: (next: PaymentMethodChoice) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="payment-method-picker" role="group" aria-label="결제 수단 선택">
+      {PAYMENT_METHOD_OPTIONS.map(option => (
+        <button
+          key={option.value}
+          type="button"
+          className={`chip-button${value === option.value ? ' is-selected' : ''}`}
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+          disabled={disabled}
+        >
+          <span>{option.label}</span>
+          <small>{option.feeHint}</small>
+        </button>
+      ))}
+    </div>
+  );
+}
 
 interface Props {
   event: MarketplaceEvent;
@@ -26,6 +61,7 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
   const [reviews, setReviews] = useState<SellerReview[]>();
   const [productImages, setProductImages] = useState<ListingMedia[]>([]);
   const [imageIndex, setImageIndex] = useState(0);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodChoice>('CREDIT_CARD');
 
   useEffect(() => {
     let cancelled = false;
@@ -120,7 +156,7 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
   const checkout = (
     type: 'DIRECT' | 'RAFFLE_WINNER' | 'AUCTION_WINNER',
     amount: number,
-    options?: { seatId?: string; digitalDelivery?: boolean }
+    options?: { seatId?: string; digitalDelivery?: boolean; paymentMethod?: PaymentMethodChoice }
   ) => performAuthenticated(async actor => {
     let shippingAddressId: string | undefined;
     if (!options?.digitalDelivery) {
@@ -130,11 +166,17 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
         throw new ApiError('결제 전에 기본 배송지를 등록해 주세요.', 409, 'DEFAULT_SHIPPING_ADDRESS_REQUIRED');
       }
     }
+    const chosenMethod = options?.paymentMethod ?? paymentMethod;
     const intent = await api.createIntent(event.saleEventId, type, amount, {
       seatId: options?.seatId,
-      shippingAddressId
+      shippingAddressId,
+      paymentMethod: chosenMethod
     });
-    await openTossPayment(intent, actor.buyerProfile?.displayName ?? actor.user?.displayName ?? '에브리세일 고객');
+    await openTossPayment(
+      intent,
+      actor.buyerProfile?.displayName ?? actor.user?.displayName ?? '에브리세일 고객',
+      chosenMethod
+    );
   });
 
   const enterRaffle = () => performAuthenticated(async actor => {
@@ -201,6 +243,7 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
           {(event.saleType === 'FIXED_PRICE' || event.saleType === 'DROP') && !isTicketEvent && (
             <div className="action-panel">
               <div className="stock-line"><span>구매 가능 수량</span><strong>{event.availableQuantity.toLocaleString('ko-KR')}개</strong></div>
+              <PaymentMethodSelector value={paymentMethod} onChange={setPaymentMethod} disabled={busy} />
               <button className="primary-button" disabled={busy || event.status !== 'LIVE' || event.availableQuantity < 1}
                       onClick={() => void checkout('DIRECT', event.price)}>
                 {busy ? <Loader2 className="spin" /> : identity ? <LockKeyhole /> : <LogIn />} {identity ? 'Toss로 안전하게 결제' : '로그인 후 구매'}
@@ -209,13 +252,15 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
           )}
 
           {isTicketEvent && <TicketPanel event={event} checkoutBusy={busy} notify={notify}
-            checkout={seatId => checkout('DIRECT', event.price, { seatId, digitalDelivery: true })} />}
+            checkout={(seatId, seatPaymentMethod) => checkout('DIRECT', event.price, { seatId, digitalDelivery: true, paymentMethod: seatPaymentMethod })} />}
 
           {event.saleType === 'AUCTION' && <AuctionPanel status={auction} bidAmount={bidAmount} setBidAmount={setBidAmount}
             busy={busy} authenticated={Boolean(identity)} secondsRemaining={secondsRemaining} placeBid={placeBid}
+            paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod}
             checkout={() => void checkout('AUCTION_WINNER', auction?.highestBid ?? event.price)} />}
 
           {event.saleType === 'RAFFLE' && <RafflePanel status={raffle} busy={busy} authenticated={Boolean(identity)} enter={enterRaffle}
+            paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod}
             checkout={() => void checkout('RAFFLE_WINNER', event.price)} />}
         </div>
       </div>
@@ -234,9 +279,10 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
   );
 }
 
-function AuctionPanel({ status, bidAmount, setBidAmount, busy, authenticated, secondsRemaining, placeBid, checkout }: {
+function AuctionPanel({ status, bidAmount, setBidAmount, busy, authenticated, secondsRemaining, placeBid, paymentMethod, setPaymentMethod, checkout }: {
   status?: AuctionStatus; bidAmount: string; setBidAmount: (value: string) => void; busy: boolean;
-  authenticated: boolean; secondsRemaining?: number; placeBid: () => void; checkout: () => void;
+  authenticated: boolean; secondsRemaining?: number; placeBid: () => void;
+  paymentMethod: PaymentMethodChoice; setPaymentMethod: (method: PaymentMethodChoice) => void; checkout: () => void;
 }) {
   if (!status) return <div className="action-panel loading-line"><Loader2 className="spin" />경매 상태 확인 중</div>;
   return <div className="action-panel">
@@ -250,7 +296,12 @@ function AuctionPanel({ status, bidAmount, setBidAmount, busy, authenticated, se
                   onChange={event => setBidAmount(event.target.value)} /><button className="primary-button" disabled={busy}><Gavel />{authenticated ? '입찰' : '로그인 후 입찰'}</button></div>
       <small>최소 다음 입찰가 {formatMoney(status.minNextBid)}</small>
     </form>}
-    {status.closed && status.currentUserWinning && status.checkoutAvailable && <button className="primary-button" disabled={busy} onClick={checkout}><LockKeyhole />낙찰 상품 결제</button>}
+    {status.closed && status.currentUserWinning && status.checkoutAvailable && (
+      <>
+        <PaymentMethodSelector value={paymentMethod} onChange={setPaymentMethod} disabled={busy} />
+        <button className="primary-button" disabled={busy} onClick={checkout}><LockKeyhole />낙찰 상품 결제</button>
+      </>
+    )}
     {status.currentUserWinning && status.offerSequence && <div className="result-notice result-notice--success">결제 제안 {status.offerSequence}순위가 배정되었습니다.</div>}
     {status.closed && status.allocationStatus === 'EXPIRED' && <div className="result-notice">결제 기한이 만료되어 차순위 입찰자에게 기회가 이전되었습니다.</div>}
     {status.closed && status.closeReason === 'RESERVE_NOT_MET' && <div className="result-notice">낙찰 하한가에 도달하지 않아 유찰되었습니다.</div>}
@@ -261,7 +312,10 @@ function AuctionPanel({ status, bidAmount, setBidAmount, busy, authenticated, se
   </div>;
 }
 
-function RafflePanel({ status, busy, authenticated, enter, checkout }: { status?: RaffleStatus; busy: boolean; authenticated: boolean; enter: () => void; checkout: () => void }) {
+function RafflePanel({ status, busy, authenticated, enter, paymentMethod, setPaymentMethod, checkout }: {
+  status?: RaffleStatus; busy: boolean; authenticated: boolean; enter: () => void;
+  paymentMethod: PaymentMethodChoice; setPaymentMethod: (method: PaymentMethodChoice) => void; checkout: () => void;
+}) {
   if (!status) return <div className="action-panel loading-line"><Loader2 className="spin" />래플 상태 확인 중</div>;
   return <div className="action-panel">
     <div className="live-metrics">
@@ -270,7 +324,12 @@ function RafflePanel({ status, busy, authenticated, enter, checkout }: { status?
     </div>
     {!status.drawn && !status.entered && <button className="primary-button" disabled={busy} onClick={enter}><Ticket />{authenticated ? '래플 응모' : '로그인 후 응모'}</button>}
     {!status.drawn && status.entered && <div className="result-notice result-notice--success"><CheckCircle2 />응모가 완료되었습니다.</div>}
-    {status.drawn && status.winner && status.checkoutStatus === 'PENDING' && <button className="primary-button" disabled={busy} onClick={checkout}><LockKeyhole />당첨 상품 결제</button>}
+    {status.drawn && status.winner && status.checkoutStatus === 'PENDING' && (
+      <>
+        <PaymentMethodSelector value={paymentMethod} onChange={setPaymentMethod} disabled={busy} />
+        <button className="primary-button" disabled={busy} onClick={checkout}><LockKeyhole />당첨 상품 결제</button>
+      </>
+    )}
     {status.drawn && status.winner && status.offerSequence && <div className="result-notice result-notice--success">당첨 결제 제안 {status.offerSequence}순위가 배정되었습니다.</div>}
     {status.drawn && status.winner && status.checkoutStatus === 'COMPLETED' && <div className="result-notice result-notice--success"><CheckCircle2 />당첨 결제가 완료되었습니다.</div>}
     {status.drawn && status.checkoutStatus === 'EXPIRED' && <div className="result-notice">결제 기한이 만료되어 다음 순위 참여자에게 기회가 이전되었습니다.</div>}

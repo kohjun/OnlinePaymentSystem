@@ -2,6 +2,7 @@ package com.example.payment.presentation.dto.response;
 
 import com.example.payment.presentation.dto.common.BaseResponse;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -68,9 +69,68 @@ public class CompleteReservationResponse extends BaseResponse {
         private BigDecimal amount;
         private String currency;
         private String status;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String paymentMethod;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String virtualAccountBank;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String virtualAccountNumber;
+
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss['Z']")
+        private LocalDateTime virtualAccountDueDate;
+
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String depositorName;
 
         @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss['Z']")
         private LocalDateTime processedAt;
+    }
+
+    public static CompleteReservationResponse waitingForDeposit(
+            String reservationId,
+            String orderId,
+            String paymentId,
+            String transactionId,
+            String productId,
+            Integer quantity,
+            BigDecimal amount,
+            String currency,
+            String virtualAccountBank,
+            String virtualAccountNumber,
+            LocalDateTime virtualAccountDueDate,
+            String depositorName
+    ) {
+        return CompleteReservationResponse.builder()
+                .reservation(ReservationInfo.builder()
+                        .reservationId(reservationId)
+                        .productId(productId)
+                        .quantity(quantity)
+                        .expiresAt(virtualAccountDueDate)
+                        .build())
+                .order(OrderInfo.builder()
+                        .orderId(orderId)
+                        .status("WAITING_FOR_DEPOSIT")
+                        .createdAt(LocalDateTime.now())
+                        .build())
+                .payment(PaymentInfo.builder()
+                        .paymentId(paymentId)
+                        .transactionId(transactionId)
+                        .amount(amount)
+                        .currency(currency)
+                        .status("WAITING_FOR_DEPOSIT")
+                        .paymentMethod("VIRTUAL_ACCOUNT")
+                        .virtualAccountBank(virtualAccountBank)
+                        .virtualAccountNumber(virtualAccountNumber)
+                        .virtualAccountDueDate(virtualAccountDueDate)
+                        .depositorName(depositorName)
+                        .build())
+                .status("WAITING_FOR_DEPOSIT")
+                .phase("WAITING_FOR_DEPOSIT")
+                .retryAfterSeconds(10)
+                .message("가상계좌가 발급되었습니다. 기한 내 입금해 주세요.")
+                .timestamp(LocalDateTime.now())
+                .build();
     }
 
     public static CompleteReservationResponse success(String reservationId, String orderId,

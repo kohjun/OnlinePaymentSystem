@@ -59,6 +59,7 @@ public class PaymentObservationWriter {
         }
         String next = switch (result.observation()) {
             case APPROVED -> "APPROVED";
+            case WAITING_FOR_DEPOSIT -> "WAITING_FOR_DEPOSIT";
             case REJECTED -> "FAILED";
             // Cancellation receipts are finalized by the refund writer, never by an approval observation.
             case REFUNDED, PARTIALLY_REFUNDED, UNKNOWN -> "UNKNOWN";

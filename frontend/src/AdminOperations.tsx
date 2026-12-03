@@ -15,7 +15,14 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { formatMoney } from './EventCard';
-import type { AdminAuditEvent, AdminOperationsAudit, AdminOperationsQueues, AdminQueueAction, AdminQueueItem } from './types';
+import type {
+  AdminAuditEvent,
+  AdminOperationsAudit,
+  AdminOperationsQueues,
+  AdminQueueAction,
+  AdminQueueItem,
+  SandboxStatus
+} from './types';
 import type { DistributionReadiness, InventoryInspection, SystemHealth } from './types';
 
 type Notify = (message: string, tone?: 'success' | 'error' | 'info') => void;
@@ -25,7 +32,10 @@ const metadataLabels: Record<string, string> = {
   targetType: '대상 유형', targetId: '대상', details: '상세', evidenceRef: '증빙 참조',
   note: '제출 메모', bankCode: '은행 코드', accountLast4: '계좌 끝자리', paymentId: '결제',
   gatewayName: 'PG', failureReason: '실패 사유', fulfillmentStatus: '배송 상태', disputeReason: '분쟁 사유',
-  sourceType: '원천 유형', sourceId: '원천 ID', grossAmount: '총액', platformFee: '수수료'
+  sourceType: '원천 유형', sourceId: '원천 ID', grossAmount: '총액', platformFee: '플랫폼 수수료',
+  pgFee: 'PG 수수료', feeVat: '수수료 부가세', netAmount: '실정산액', paymentMethod: '결제수단',
+  scheduleType: '정산방식', businessType: '사업자유형', providerSellerId: 'Toss 셀러 ID',
+  providerSellerStatus: 'Toss KYC'
 };
 
 export function AdminOperations({ close, notify }: { close: () => void; notify: Notify }) {
@@ -41,19 +51,22 @@ export function AdminOperations({ close, notify }: { close: () => void; notify: 
   const [readiness, setReadiness] = useState<DistributionReadiness>();
   const [inventory, setInventory] = useState<InventoryInspection>();
   const [repairConfirm, setRepairConfirm] = useState(false);
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus>();
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [nextQueues, nextAudit, nextHealth, nextReadiness, nextInventory] = await Promise.all([
+      const [nextQueues, nextAudit, nextHealth, nextReadiness, nextInventory, nextSandbox] = await Promise.all([
         api.adminOperationQueues(), api.adminOperationAudit(), api.systemHealth(),
-        api.distributionReadiness(), api.inspectInventoryReconciliation()
+        api.distributionReadiness(), api.inspectInventoryReconciliation(),
+        typeof api.sandboxStatus === 'function' ? api.sandboxStatus() : Promise.resolve({ enabled: false })
       ]);
       setQueues(nextQueues);
       setAudit(nextAudit);
       setHealth(nextHealth);
       setReadiness(nextReadiness);
       setInventory(nextInventory);
+      setSandboxStatus(nextSandbox);
       setSelectedQueue(current => nextQueues.queues.some(queue => queue.queue === current)
         ? current
         : nextQueues.queues.find(queue => queue.count > 0)?.queue ?? nextQueues.queues[0]?.queue ?? '');
@@ -116,7 +129,25 @@ export function AdminOperations({ close, notify }: { close: () => void; notify: 
           {queues?.queues.map(queue => <button key={queue.queue} aria-current={selectedQueue === queue.queue ? 'page' : undefined} onClick={() => setSelectedQueue(queue.queue)}><span>{queue.label}</span><strong>{queue.count}</strong></button>)}
         </nav>
         <section className="admin-queue-panel">
-          <header><div><h2>{currentQueue?.label ?? '처리 큐'}</h2><span>전체 {currentQueue?.count ?? 0}건</span></div></header>
+          <header>
+            <div><h2>{currentQueue?.label ?? '처리 큐'}</h2><span>전체 {currentQueue?.count ?? 0}건</span></div>
+            {sandboxStatus?.enabled && (
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={busy}
+                onClick={() => void (async () => {
+                  setBusy(true);
+                  try {
+                    const cycle = await api.sandboxRunSettlementCycle();
+                    notify(`자동 구매확정 ${cycle.autoConfirmedOrders}건 · 정산 송금 ${cycle.submittedPayouts}건을 처리했습니다.`, 'success');
+                    await load();
+                  } catch (error) { notify((error as Error).message, 'error'); }
+                  finally { setBusy(false); }
+                })()}
+              >정산 배치 즉시 실행</button>
+            )}
+          </header>
           {!currentQueue?.items.length ? <div className="admin-empty"><CheckCircle2 /><strong>대기 중인 작업이 없습니다</strong></div>
             : <div className="admin-item-list">{currentQueue.items.map(item => <article key={item.id}>
               <header><div><span>{item.type}</span><strong>{item.title}</strong><small>{item.id} · {item.ownerId || '-'}</small></div><div><span>{item.status}</span>{item.amount != null && <strong>{formatMoney(item.amount)}</strong>}<small>{item.createdAt ? new Date(item.createdAt).toLocaleString('ko-KR') : '-'}</small></div></header>

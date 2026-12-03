@@ -213,19 +213,26 @@ app:
     reindex-fixed-delay-ms: 300000
     reindex-initial-delay-ms: 20000
   payout:
+    platform-fee-rate: ${PLATFORM_FEE_RATE:0.100000}
+    scheduled-delay-days: ${PAYOUT_SCHEDULED_DELAY_DAYS:0}
+    auto-settlement-enabled: ${PAYOUT_AUTO_SETTLEMENT_ENABLED:true}
+    auto-settlement-interval-ms: 60000
     transfer:
-      # 로컬은 원장만 기록한다. 실제 송금은 TOSS_PAYOUTS로 바꾸고
-      # external-adapter-enabled를 켜야 준비도 검사가 통과한다.
-      provider: LEDGER_ONLY
-      external-adapter-enabled: false
+      provider: ${PAYOUT_TRANSFER_PROVIDER:TOSS_PAYOUTS_SANDBOX}
+      external-adapter-enabled: ${PAYOUT_TRANSFER_ADAPTER_ENABLED:true}
       toss:
         secret-key: ${PAYOUT_TOSS_SECRET_KEY:}
+        security-key: ${PAYOUT_TOSS_SECURITY_KEY:}
         base-url: ${PAYOUT_TOSS_BASE_URL:https://api.tosspayments.com}
         mode: ${PAYOUT_TOSS_MODE:test}
+        sandbox-simulator-enabled: ${TOSS_PAYOUT_SANDBOX_SIMULATOR:true}
+        default-schedule-type: ${PAYOUT_SCHEDULE_TYPE:SCHEDULED}
+        express-enabled: ${PAYOUT_EXPRESS_ENABLED:false}
+        payout-lead-days: ${PAYOUT_LEAD_DAYS:0}
         connect-timeout-ms: 5000
         read-timeout-ms: 30000
       reconciliation:
-        enabled: false
+        enabled: true
         stale-seconds: 300
         batch-size: 50
         fixed-delay-ms: 60000

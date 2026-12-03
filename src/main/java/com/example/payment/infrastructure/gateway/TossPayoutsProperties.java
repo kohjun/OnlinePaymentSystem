@@ -26,4 +26,14 @@ public class TossPayoutsProperties {
      */
     private int connectTimeoutMs = 5_000;
     private int readTimeoutMs = 30_000;
+    private String securityKey;
+    private String defaultScheduleType = "SCHEDULED";
+    private boolean expressEnabled = false;
+    private int payoutLeadDays = 1;
+    private boolean sandboxSimulatorEnabled = false;
+
+    public boolean isV2JweConfigured() {
+        return secretKey != null && !secretKey.isBlank()
+                && securityKey != null && securityKey.trim().matches("^[0-9a-fA-F]{64}$");
+    }
 }

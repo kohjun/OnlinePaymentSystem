@@ -43,6 +43,16 @@ public class C2CPayoutAccountController {
         }
     }
 
+    @PostMapping("/sync")
+    public ResponseEntity<?> syncOnboardingStatus() {
+        try {
+            EverySalePrincipal principal = authorizationGuard.currentPrincipal();
+            return ResponseEntity.ok(payoutAccountService.syncForOwner(principal.userId(), principal.customerId()));
+        } catch (IllegalArgumentException e) {
+            return error(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
     @PostMapping
     public ResponseEntity<?> submitPayoutAccount(@Valid @RequestBody SubmitSellerPayoutAccountRequest request) {
         try {
