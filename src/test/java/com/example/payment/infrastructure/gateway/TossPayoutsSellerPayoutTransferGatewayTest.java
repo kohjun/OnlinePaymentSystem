@@ -93,6 +93,7 @@ class TossPayoutsSellerPayoutTransferGatewayTest {
         server.expect(requestTo("https://api.tosspayments.com/v2/payouts"))
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(header("TossPayments-api-security-mode", "ENCRYPTION"))
+                .andExpect(header("Idempotency-Key", "seller-payout:PO-1"))
                 .andExpect(header(HttpHeaders.CONTENT_TYPE, containsString("text/plain")))
                 .andExpect(req -> {
                     String jwe = req.getBody().toString();
@@ -252,6 +253,7 @@ class TossPayoutsSellerPayoutTransferGatewayTest {
         var result = gateway.getStatus("tp_9004", "seller-payout:PO-4");
         assertEquals(PayoutTransferStatus.UNKNOWN, result.status());
         assertEquals("tp_9004", result.providerTransferId());
+        assertEquals(status == 404 ? "PAYOUT_NOT_FOUND_YET" : "PAYOUT_LOOKUP_HTTP_" + status, result.failureReason());
     }
 
     @ParameterizedTest

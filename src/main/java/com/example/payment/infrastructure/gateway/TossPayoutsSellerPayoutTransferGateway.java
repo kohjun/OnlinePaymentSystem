@@ -99,7 +99,10 @@ public class TossPayoutsSellerPayoutTransferGateway implements SellerPayoutTrans
 
         try {
             String encrypted = jweCodec.encrypt(List.of(item), properties.getSecurityKey());
-            HttpEntity<String> entity = new HttpEntity<>(encrypted, buildEncryptedHeaders());
+            HttpHeaders headers = buildEncryptedHeaders();
+            // 같은 정산을 다시 보내도 제공자가 새 송금으로 만들지 않게 한다.
+            headers.set("Idempotency-Key", request.idempotencyKey());
+            HttpEntity<String> entity = new HttpEntity<>(encrypted, headers);
             String url = stripTrailingSlash(properties.getBaseUrl()) + "/v2/payouts";
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.POST, entity, String.class);
             return parsePayoutResult(response.getBody(), request.idempotencyKey(), null, request.accountRef());
@@ -137,8 +140,9 @@ public class TossPayoutsSellerPayoutTransferGateway implements SellerPayoutTrans
             return parsePayoutListLookup(response.getBody(), idempotencyKey);
         } catch (HttpStatusCodeException e) {
             // Lookups never downgrade an existing in-flight transfer to FAILED on HTTP error.
-            String reason = extractMaskedHttpReason(e, null);
-            return new TransferResult(PayoutTransferStatus.UNKNOWN, providerTransferId, reason);
+            int status = e.getStatusCode().value();
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, providerTransferId,
+                    status == 404 ? "PAYOUT_NOT_FOUND_YET" : "PAYOUT_LOOKUP_HTTP_" + status);
         } catch (RuntimeException e) {
             log.warn("Toss v2 payout status lookup unknown: providerTransferId={}, key={}, reason={}",
                     providerTransferId, idempotencyKey, maskSensitive(e.getMessage(), null));

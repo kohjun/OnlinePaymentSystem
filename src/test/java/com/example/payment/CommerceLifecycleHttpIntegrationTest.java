@@ -389,8 +389,11 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
         configuration.put("app.payout.transfer.provider", "TOSS_PAYOUTS");
         configuration.put("app.payout.transfer.toss.base-url", configuration.get("payment.toss.base-url"));
         configuration.put("app.payout.transfer.toss.secret-key", "test_sk_payout_e2e");
+        configuration.put("app.payout.transfer.toss.security-key", PAYOUT_SECURITY_KEY);
         configuration.put("app.payout.transfer.toss.mode", "test");
         configuration.put("app.payout.transfer.toss.read-timeout-ms", "60000");
+        // 송금 시점은 시나리오가 정한다. 자동 정산이 켜져 있으면 요청 횟수와 순서를 검증할 수 없다.
+        configuration.put("app.payout.auto-settlement-enabled", "false");
         configuration.put("app.payout.transfer.reconciliation.enabled", String.valueOf(recoverPayouts));
         configuration.put("app.payout.transfer.reconciliation.stale-seconds", "1");
         configuration.put("app.payout.transfer.reconciliation.initial-delay-ms", "1000");
@@ -1109,10 +1112,12 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
                 post(resolutionPath, admin, resolution, String.class, HttpStatus.BAD_REQUEST);
             }
             post("/api/c2c/seller/payout-account", seller, Map.of("accountRef", "stub-account-" + sellerId,
-                    "bankCode", "E2E", "bankName", "Stub Bank", "accountHolderName", "E2E Seller", "accountLast4", "1234"),
+                    "bankCode", "E2E", "bankName", "Stub Bank", "accountHolderName", "E2E Seller",
+                    "accountLast4", "1234", "accountNumber", "110-222-331234"),
                     String.class, HttpStatus.OK);
             post("/api/sellers/moderation/" + sellerId + "/payout-account", admin,
                     Map.of("approved", true, "note", "Stub account review"), String.class, HttpStatus.OK);
+            assertEquals(java.util.List.of("110222331234"), java.util.List.copyOf(PAYOUT_SELLERS.values()));
             post(releasePath, admin, Map.of(), String.class, HttpStatus.OK);
             assertEquals(HttpStatus.OK, requestAt(peerApplication.port(), "POST", releasePath, admin, Map.of()).getStatusCode());
             if (disputeFirst) post(resolutionPath, admin, resolution, String.class, HttpStatus.OK);
@@ -1137,9 +1142,10 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
         }
         post("/api/c2c/seller/payout-account", seller, Map.of("accountRef", "stub-account-" + sellerId,
                 "bankCode", "E2E", "bankName", "Stub Bank", "accountHolderName", "E2E Seller",
-                "accountLast4", "1234"), String.class, HttpStatus.OK);
+                "accountLast4", "1234", "accountNumber", "110-222-331234"), String.class, HttpStatus.OK);
         post("/api/sellers/moderation/" + sellerId + "/payout-account", admin,
                 Map.of("approved", true, "note", "Stub account review"), String.class, HttpStatus.OK);
+        assertEquals(java.util.List.of("110222331234"), java.util.List.copyOf(PAYOUT_SELLERS.values()));
         var shipment = requestAt(port, "PATCH", "/api/sellers/" + sellerId + "/orders/" + orderId + "/fulfillment",
                 seller, Map.of("fulfillmentStatus", "SHIPPED", "trackingCarrier", "E2E", "trackingNumber", "TRACK-" + orderId));
         assertEquals(HttpStatus.OK, shipment.getStatusCode(), shipment.getBody());
