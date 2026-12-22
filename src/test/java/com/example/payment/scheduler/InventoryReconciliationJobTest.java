@@ -91,7 +91,7 @@ class InventoryReconciliationJobTest {
 
     @Test
     void releaseRecordWithoutDatabaseReservationBlocksTheLateReserveScript() {
-        var issue = pendingIssue("RESERVE_RELEASE_REQUIRED");
+        var issue = pendingIssue("ROLLBACK_RELEASE_REQUIRED");
 
         org.springframework.test.util.ReflectionTestUtils.invokeMethod(job, "reconcileSyncIssues");
 

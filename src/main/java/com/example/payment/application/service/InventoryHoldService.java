@@ -188,10 +188,15 @@ public class InventoryHoldService {
             resourceReservationService.releaseUncertainResource(inventoryKey(command.getProductId()),
                     command.getQuantity(), command.getReservationId());
         } catch (RuntimeException failure) {
-            // 기록까지 실패하면 예외가 나가 워크플로가 보상을 다시 시도한다.
-            log.warn("Uncertain Redis hold release queued: reservationId={}", command.getReservationId());
-            inventorySyncIssueService.record(command.getReservationId(), command.getProductId(),
-                    command.getQuantity(), "RESERVE_RELEASE_REQUIRED", failure);
+            log.warn("Uncertain Redis hold release queued: reservationId={}", command.getReservationId(), failure);
+            // 이 트랜잭션에 함께 저장한다. 새 트랜잭션은 DB 연결을 하나 더 써서 Redis 장애 때 풀을 고갈시킬 수 있다.
+            // 저장하지 못하면 액티비티가 실패해 워크플로가 보상을 다시 시도한다.
+            syncIssues.save(com.example.payment.domain.entity.InventorySyncIssue.builder()
+                    .issueId("UNKNOWN-HOLD-" + java.util.UUID.nameUUIDFromBytes(
+                            command.getReservationId().getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                    .reservationId(command.getReservationId()).productId(command.getProductId())
+                    .quantity(command.getQuantity()).issueType("ROLLBACK_RELEASE_REQUIRED")
+                    .status("PENDING").attemptCount(0).failureReason(failure.getMessage()).build());
         }
     }
 

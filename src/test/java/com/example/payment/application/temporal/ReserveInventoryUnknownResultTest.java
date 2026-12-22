@@ -7,6 +7,7 @@ import com.example.payment.application.service.PaymentObservationWriter;
 import com.example.payment.application.service.RefundCoordinator;
 import com.example.payment.application.service.RefundLedgerWriter;
 import com.example.payment.application.service.ReservationAuthorizationFence;
+import com.example.payment.domain.entity.InventorySyncIssue;
 import com.example.payment.domain.model.inventory.Inventory;
 import com.example.payment.domain.repository.InventoryRepository;
 import com.example.payment.domain.repository.InventoryReservationRecordRepository;
@@ -21,8 +22,14 @@ import com.example.payment.presentation.dto.response.CompleteReservationResponse
 import io.temporal.client.WorkflowOptions;
 import io.temporal.testing.TestWorkflowEnvironment;
 import io.temporal.worker.Worker;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.TransientDataAccessResourceException;
 
 import java.util.Optional;
@@ -47,22 +54,30 @@ import static org.mockito.Mockito.when;
 /**
  * Redis 선점 결과를 모를 때, 재시도하는 동안에는 Redis를 풀지 않고 보상 단계에서 한 번만 되돌린다.
  */
+@ExtendWith(MockitoExtension.class)
 class ReserveInventoryUnknownResultTest {
 
     private static final String KEY = "inventory:PROD-001";
     private static final String TASK_QUEUE = "unknown-reserve";
 
-    private final ResourceReservationService redis = mock(ResourceReservationService.class);
-    private final InventoryRepository inventories = mock(InventoryRepository.class);
-    private final InventoryReservationRecordRepository reservations = mock(InventoryReservationRecordRepository.class);
-    private final InventorySyncIssueService issues = mock(InventorySyncIssueService.class);
-    private final InventoryReleasePolicy releasePolicy = mock(InventoryReleasePolicy.class);
-    private final InventoryHoldService holds = new InventoryHoldService(redis, inventories, reservations, issues,
-            releasePolicy, mock(InventorySyncIssueRepository.class), mock(ReservationAuthorizationFence.class));
-    private final CompleteReservationActivitiesImpl activities = new CompleteReservationActivitiesImpl(
-            redis, inventories, reservations, mock(OrderRecordRepository.class), mock(PaymentRecordRepository.class),
-            mock(PaymentGatewayFactory.class), mock(OutboxEventService.class), issues, mock(RefundCoordinator.class),
-            mock(PaymentObservationWriter.class), releasePolicy, mock(RefundLedgerWriter.class), holds);
+    @Mock private ResourceReservationService redis;
+    @Mock private InventoryRepository inventories;
+    @Mock private InventoryReservationRecordRepository reservations;
+    @Mock private InventorySyncIssueRepository syncIssues;
+    @Mock private InventorySyncIssueService issueService;
+    @Mock private InventoryReleasePolicy releasePolicy;
+    @Mock private ReservationAuthorizationFence authorizationFence;
+    @InjectMocks private InventoryHoldService holds;
+    private CompleteReservationActivitiesImpl activities;
+
+    @BeforeEach
+    void setUp() {
+        activities = new CompleteReservationActivitiesImpl(redis, inventories, reservations,
+                mock(OrderRecordRepository.class), mock(PaymentRecordRepository.class),
+                mock(PaymentGatewayFactory.class), mock(OutboxEventService.class), issueService,
+                mock(RefundCoordinator.class), mock(PaymentObservationWriter.class), releasePolicy,
+                mock(RefundLedgerWriter.class), holds);
+    }
 
     @Test
     void releasesOnceAfterEveryAttemptTimedOut() {
@@ -74,7 +89,7 @@ class ReserveInventoryUnknownResultTest {
         order.verify(redis, times(3)).reserveResource(eq(KEY), eq(1), any(), anyString());
         order.verify(redis).releaseUncertainResource(eq(KEY), eq(1), anyString());
         order.verifyNoMoreInteractions();
-        verifyNoInteractions(issues);
+        verifyNoInteractions(syncIssues, issueService);
     }
 
     @Test
@@ -84,15 +99,21 @@ class ReserveInventoryUnknownResultTest {
 
         assertEquals("FAILED", runWorkflow().getStatus());
 
-        verify(issues).record(anyString(), eq("PROD-001"), eq(1), eq("RESERVE_RELEASE_REQUIRED"), any());
+        ArgumentCaptor<InventorySyncIssue> recorded = ArgumentCaptor.forClass(InventorySyncIssue.class);
+        verify(syncIssues).save(recorded.capture());
+        assertEquals("ROLLBACK_RELEASE_REQUIRED", recorded.getValue().getIssueType());
+        assertEquals("PENDING", recorded.getValue().getStatus());
+        assertEquals("PROD-001", recorded.getValue().getProductId());
+        assertEquals(1, recorded.getValue().getQuantity());
+        // 보상 트랜잭션 안에서 DB 연결을 하나 더 쓰지 않는다.
+        verifyNoInteractions(issueService);
     }
 
     @Test
     void retriesCompensationWhenTheReleaseCannotBeRecorded() {
         when(redis.reserveResource(eq(KEY), eq(1), any(), anyString())).thenThrow(timeout());
         when(redis.releaseUncertainResource(eq(KEY), eq(1), anyString())).thenThrow(timeout()).thenReturn(true);
-        when(issues.record(anyString(), anyString(), anyInt(), anyString(), any()))
-                .thenThrow(new TransientDataAccessResourceException("database unavailable"));
+        when(syncIssues.save(any())).thenThrow(new TransientDataAccessResourceException("database unavailable"));
 
         assertEquals("FAILED", runWorkflow().getStatus());
 
@@ -137,7 +158,7 @@ class ReserveInventoryUnknownResultTest {
 
         verify(redis, never()).releaseResource(anyString(), anyInt(), anyString());
         verify(redis, never()).releaseUncertainResource(anyString(), anyInt(), anyString());
-        verifyNoInteractions(issues);
+        verifyNoInteractions(syncIssues, issueService);
     }
 
     @Test

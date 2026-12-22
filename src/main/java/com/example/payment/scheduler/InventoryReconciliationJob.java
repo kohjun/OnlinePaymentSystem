@@ -30,6 +30,8 @@ import java.util.Set;
 @ConditionalOnProperty(name = "app.inventory.reconciliation.enabled", havingValue = "true")
 public class InventoryReconciliationJob {
 
+    private static final Set<String> REDIS_RELEASE_TYPES = Set.of(
+            "RESERVE_RELEASE_REQUIRED", "ROLLBACK_RELEASE_REQUIRED", "RELEASE_REDIS_REQUIRED");
     private static final Set<String> LIVE_RESERVATION_STATUSES = Set.of("RESERVED", "CONFIRMED");
 
     private final InventoryRepository inventoryRepository;
@@ -69,11 +71,32 @@ public class InventoryReconciliationJob {
         List<InventorySyncIssue> issues = inventorySyncIssueRepository
                 .findByStatusOrderByCreatedAtAsc("PENDING", PageRequest.of(0, 50));
         for (InventorySyncIssue issue : issues) {
+            if (REDIS_RELEASE_TYPES.contains(issue.getIssueType()) && hasLiveReservation(issue.getReservationId())) {
+                // 재시도는 같은 예약 번호를 쓴다. 기록이 남은 뒤 재시도가 성공했으면 Redis 수량은 그 선점의 것이다.
+                // 나중에 만료되거나 취소되면 그때 새 해제 기록이 남는다.
+                log.info("Redis release skipped for a live reservation: issueId={}, reservationId={}",
+                        issue.getIssueId(), issue.getReservationId());
+                resolveIssue(issue.getIssueId());
+                continue;
+            }
             try {
-                if ("RESERVE_RELEASE_REQUIRED".equals(issue.getIssueType())
-                        || "ROLLBACK_RELEASE_REQUIRED".equals(issue.getIssueType())
+                if ("ROLLBACK_RELEASE_REQUIRED".equals(issue.getIssueType())) {
+                    // 선점이 실행되지 않았는데 남은 기록일 수 있다. Redis에 예약이 없으면 돌려줄 수량도 없으므로 끝난 것으로 본다.
+                    if (!resourceReservationService.releaseUncertainResource(
+                            "inventory:" + issue.getProductId(),
+                            issue.getQuantity(),
+                            issue.getReservationId())) {
+                        log.info("Rolled back hold had no Redis reservation: issueId={}, reservationId={}",
+                                issue.getIssueId(), issue.getReservationId());
+                    }
+                    resolveIssue(issue.getIssueId());
+                } else if ("RESERVE_RELEASE_REQUIRED".equals(issue.getIssueType())
                         || "RELEASE_REDIS_REQUIRED".equals(issue.getIssueType())) {
-                    releaseRedisHold(issue);
+                    resourceReservationService.releaseResource(
+                            "inventory:" + issue.getProductId(),
+                            issue.getQuantity(),
+                            issue.getReservationId()
+                    );
                     resolveIssue(issue.getIssueId());
                 } else {
                     if ("RESTORE_REDIS_REQUIRED".equals(issue.getIssueType())) {
@@ -92,24 +115,10 @@ public class InventoryReconciliationJob {
         }
     }
 
-    private void releaseRedisHold(InventorySyncIssue issue) {
-        // 선점 재시도는 같은 예약 번호를 쓴다. 기록이 남은 뒤 재시도가 성공했으면 Redis 수량은 그 선점의 것이다.
-        // 나중에 만료되거나 취소되면 그때 새 해제 기록이 남는다.
-        boolean live = inventoryReservationRecordRepository.findById(issue.getReservationId())
+    private boolean hasLiveReservation(String reservationId) {
+        return inventoryReservationRecordRepository.findById(reservationId)
                 .filter(reservation -> LIVE_RESERVATION_STATUSES.contains(reservation.getStatus()))
                 .isPresent();
-        if (live) {
-            log.info("Redis release skipped for a live reservation: issueId={}, reservationId={}",
-                    issue.getIssueId(), issue.getReservationId());
-            return;
-        }
-        String resourceKey = "inventory:" + issue.getProductId();
-        if ("RESERVE_RELEASE_REQUIRED".equals(issue.getIssueType())) {
-            resourceReservationService.releaseUncertainResource(
-                    resourceKey, issue.getQuantity(), issue.getReservationId());
-        } else {
-            resourceReservationService.releaseResource(resourceKey, issue.getQuantity(), issue.getReservationId());
-        }
     }
 
     private void applyDatabaseRepair(InventorySyncIssue issue) {
@@ -170,7 +179,9 @@ public class InventoryReconciliationJob {
                 inventorySyncIssueRepository.findById(issueId).ifPresent(issue -> {
                     int attempts = issue.getAttemptCount() + 1;
                     issue.setAttemptCount(attempts);
-                    issue.setStatus(attempts >= 20 ? "FAILED" : "PENDING");
+                    // 롤백된 선점의 취소는 Redis에 닿기만 하면 끝난다. 장애가 길다고 포기하면 줄어든 수량이 남는다.
+                    boolean giveUp = attempts >= 20 && !"ROLLBACK_RELEASE_REQUIRED".equals(issue.getIssueType());
+                    issue.setStatus(giveUp ? "FAILED" : "PENDING");
                     issue.setFailureReason(failure.getMessage());
                     inventorySyncIssueRepository.save(issue);
                 }));
@@ -182,10 +193,6 @@ public class InventoryReconciliationJob {
         if (currentOwner != null && currentOwner.toString().equals(reservation.getCustomerId())) {
             redisTemplate.delete(seatLockKey);
         }
-    }
-
-    private boolean isMissingReservationMetadata(RuntimeException failure) {
-        return failure.getMessage() != null && failure.getMessage().contains("RESERVATION_NOT_FOUND");
     }
 
     public List<InventoryMismatch> findMismatches() {

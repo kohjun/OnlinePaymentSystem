@@ -2,8 +2,8 @@
 local key = KEYS[1]
 local quantity = tonumber(ARGV[1])
 local reservation_id = ARGV[2]
--- 선점 결과를 모를 때 '1'. 예약이 없으면 취소 표시를 남겨, 뒤늦게 실행되는 선점이 수량을 가져가지 못하게 한다.
-local mark_missing = ARGV[3] == '1'
+-- 0보다 크면, 예약이 없을 때 그 시간(초) 동안 취소 표시를 남긴다. 선점이 실행됐는지 모르는 호출자만 넘긴다.
+local cancel_marker_ttl = tonumber(ARGV[3] or 0)
 local reservation_key = 'inventory:reservation:' .. reservation_id
 
 local available = tonumber(redis.call('HGET', key, 'available') or 0)
@@ -35,10 +35,12 @@ if existing_status == 'RESERVED' then
     redis.call('HINCRBY', key, 'reserved', -quantity)
 elseif existing_status == 'CONFIRMED' then
     redis.call('HINCRBY', key, 'available', quantity)
-elseif existing_status == false and mark_missing then
-    redis.call('HSET', reservation_key, 'product_id', key)
-    redis.call('HSET', reservation_key, 'quantity', quantity)
 elseif existing_status == false then
+    if cancel_marker_ttl > 0 then
+        -- 취소가 먼저 도착했을 수 있다. reserve_resource.lua는 이 표시가 있으면 수량을 줄이지 않는다.
+        redis.call('HSET', reservation_key, 'status', 'CANCELLED')
+        redis.call('EXPIRE', reservation_key, cancel_marker_ttl)
+    end
     return cjson.encode({
         status = "ERROR",
         code = "RESERVATION_NOT_FOUND",

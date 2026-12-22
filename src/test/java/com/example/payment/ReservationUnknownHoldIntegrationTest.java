@@ -93,7 +93,7 @@ class ReservationUnknownHoldIntegrationTest extends TestcontainersIntegrationSup
         assertEquals("FAILED", runWorkflow(workflowId));
 
         InventorySyncIssue issue = onlyIssue();
-        assertEquals("RESERVE_RELEASE_REQUIRED", issue.getIssueType());
+        assertEquals("ROLLBACK_RELEASE_REQUIRED", issue.getIssueType());
         assertEquals("PENDING", issue.getStatus());
         assertTrue(reservations.findById(issue.getReservationId()).isEmpty());
 
