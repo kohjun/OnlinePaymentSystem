@@ -6,7 +6,8 @@ import { EventDetail } from './EventDetail';
 import { SellerCenter } from './SellerCenter';
 import { AdminOperations } from './AdminOperations';
 import { AuthPanel } from './AuthPanel';
-import { CheckoutRecovery } from './CheckoutRecovery';
+import { CheckoutRecovery, pendingCheckoutKey } from './CheckoutRecovery';
+import { RefundAccountCorrection } from './RefundAccount';
 import { cancellationLabel } from './cancellationStatus';
 import { SiteFooter, StoreHero, TrustBar, categories, categoryLabel } from './Storefront';
 import type { Identity, MarketplaceEvent, MarketplaceNotification, MarketplaceOrder, NotificationInbox, Page, SaleType, ShippingAddress, WishlistItem } from './types';
@@ -37,6 +38,8 @@ export function App() {
   const [notificationInbox, setNotificationInbox] = useState<NotificationInbox>();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const [refundAccountOrderId, setRefundAccountOrderId] = useState<string>();
+  const [recoveryRun, setRecoveryRun] = useState(0);
   const [signedIn, setSignedIn] = useState(() => Boolean(authToken.get()));
   const [notice, setNotice] = useState<{ message: string; tone: 'success' | 'error' | 'info' }>();
 
@@ -108,7 +111,7 @@ export function App() {
   // 상품이나 다른 화면을 열 때 목록 아래쪽 스크롤 위치가 남지 않게 한다.
   useEffect(() => {
     if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0 });
-  }, [selected, orders, addressBookOpen, sellerCenterOpen, adminOpen, wishlistOpen, notificationsOpen, authOpen]);
+  }, [selected, orders, addressBookOpen, sellerCenterOpen, adminOpen, wishlistOpen, notificationsOpen, authOpen, refundAccountOrderId, recoveryRun]);
 
   const displayName = identity?.buyerProfile?.displayName ?? identity?.user?.displayName ?? identity?.customerId ?? '고객';
   const wishlistedIds = useMemo(() => new Set((wishlist ?? []).map(item => item.saleEventId)), [wishlist]);
@@ -124,6 +127,7 @@ export function App() {
     setWishlistOpen(false);
     setNotificationsOpen(false);
     setAuthOpen(false);
+    setRefundAccountOrderId(undefined);
   }
 
   function browse(next: { category?: string; saleType?: '' | SaleType }) {
@@ -143,6 +147,7 @@ export function App() {
     setWishlistOpen(false);
     setNotificationsOpen(false);
     setAuthOpen(false);
+    setRefundAccountOrderId(undefined);
     setLoading(true);
     try { setOrders(await api.orders(identity.customerId)); } catch (error) { notify((error as Error).message, 'error'); }
     finally { setLoading(false); }
@@ -157,6 +162,7 @@ export function App() {
     setWishlistOpen(false);
     setNotificationsOpen(false);
     setAuthOpen(false);
+    setRefundAccountOrderId(undefined);
     setAddressBookOpen(true);
   }
 
@@ -169,6 +175,7 @@ export function App() {
     setWishlistOpen(false);
     setNotificationsOpen(false);
     setAuthOpen(false);
+    setRefundAccountOrderId(undefined);
     setSellerCenterOpen(true);
   }
 
@@ -181,6 +188,7 @@ export function App() {
     setWishlistOpen(false);
     setNotificationsOpen(false);
     setAuthOpen(false);
+    setRefundAccountOrderId(undefined);
     setAdminOpen(true);
   }
 
@@ -192,12 +200,14 @@ export function App() {
     setAdminOpen(false);
     setWishlistOpen(false);
     setNotificationsOpen(false);
+    setRefundAccountOrderId(undefined);
     setAuthOpen(true);
   }
 
   function signOut() {
     authToken.clear();
     setSignedIn(false);
+    setRefundAccountOrderId(undefined);
     // 신원과 찜 목록을 다시 읽는다. 로그아웃하면 로컬 목 인증 기본 계정으로
     // 돌아가므로 화면에 남아 있던 이전 계정 데이터를 그대로 두면 안 된다.
     setOrders(undefined);
@@ -234,6 +244,7 @@ export function App() {
     setSellerCenterOpen(false);
     setAdminOpen(false);
     setAuthOpen(false);
+    setRefundAccountOrderId(undefined);
     setWishlistOpen(true);
     setNotificationsOpen(false);
     refreshWishlist();
@@ -248,6 +259,7 @@ export function App() {
     setAdminOpen(false);
     setWishlistOpen(false);
     setAuthOpen(false);
+    setRefundAccountOrderId(undefined);
     setNotificationsOpen(true);
     refreshNotifications();
   }
@@ -264,7 +276,19 @@ export function App() {
     }
     if (notification.aggregateType === 'MARKETPLACE_ORDER') {
       await openOrders();
+    } else if (notification.aggregateType === 'REFUND_ACCOUNT' && notification.aggregateId) {
+      openRefundAccount(notification.aggregateId);
+    } else if (notification.aggregateType === 'TOSS_PAYMENT_INTENT' && notification.aggregateId && identity) {
+      // 결제 화면을 닫은 뒤에도 입금 계좌를 다시 보고 취소할 수 있게 한다.
+      sessionStorage.setItem(pendingCheckoutKey(identity.customerId), notification.aggregateId);
+      showMarket();
+      setRecoveryRun(value => value + 1);
     }
+  }
+
+  function openRefundAccount(orderId: string) {
+    showMarket();
+    setRefundAccountOrderId(orderId);
   }
 
   if (!identityLoaded) return <div className="boot-screen"><Loader2 className="spin" /><strong>에브리세일 마켓을 준비하고 있습니다</strong></div>;
@@ -317,8 +341,10 @@ export function App() {
     </header>
 
     <main>
-      {identity && <CheckoutRecovery key={identity.customerId} customerId={identity.customerId} />}
-      {selected ? <EventDetail event={selected} identity={identity} onClose={() => setSelected(undefined)} onRequireAuthentication={openAuth} notify={notify} />
+      {identity && <CheckoutRecovery key={`${identity.customerId}:${recoveryRun}`} customerId={identity.customerId} />}
+      {refundAccountOrderId && identity
+        ? <RefundAccountCorrection key={refundAccountOrderId} orderId={refundAccountOrderId} close={() => void openOrders()} notify={notify} />
+        : selected ? <EventDetail event={selected} identity={identity} onClose={() => setSelected(undefined)} onRequireAuthentication={openAuth} notify={notify} />
         : adminOpen ? <AdminOperations close={() => setAdminOpen(false)} notify={notify} />
           : sellerCenterOpen && identity ? <SellerCenter identity={identity} close={() => setSellerCenterOpen(false)} notify={notify} onIdentityChange={setIdentity} />
           : addressBookOpen ? <AddressBook close={() => setAddressBookOpen(false)} notify={notify} />
@@ -329,7 +355,7 @@ export function App() {
           : wishlistOpen ? <Wishlist items={wishlist} close={() => setWishlistOpen(false)}
               onOpen={event => { setWishlistOpen(false); setSelected(event); }}
               onRemove={saleEventId => toggleWishlist(saleEventId, true)} />
-        : orders ? <Orders orders={orders} close={() => setOrders(undefined)} notify={notify} refresh={openOrders} />
+        : orders ? <Orders orders={orders} close={() => setOrders(undefined)} notify={notify} refresh={openOrders} openRefundAccount={openRefundAccount} />
           : <>
             <h1 className="sr-only">마켓플레이스</h1>
             {browsingHome && <StoreHero onCategory={value => browse({ category: value })} onSaleType={value => browse({ saleType: value })} />}
@@ -400,7 +426,7 @@ export function Notifications({ inbox, close, openNotification, markAll }: {
   </section>;
 }
 
-function Orders({ orders, close, notify, refresh }: { orders: MarketplaceOrder[]; close: () => void; notify: (message: string, tone?: 'success' | 'error' | 'info') => void; refresh: () => Promise<void> }) {
+export function Orders({ orders, close, notify, refresh, openRefundAccount }: { orders: MarketplaceOrder[]; close: () => void; notify: (message: string, tone?: 'success' | 'error' | 'info') => void; refresh: () => Promise<void>; openRefundAccount: (orderId: string) => void }) {
   const [action, setAction] = useState<{ orderId: string; type: 'cancel' | 'dispute' | 'review' }>();
   const [reason, setReason] = useState('');
   const [rating, setRating] = useState(5);
@@ -432,9 +458,12 @@ function Orders({ orders, close, notify, refresh }: { orders: MarketplaceOrder[]
         <div className="order-price"><strong>{formatMoney(order.amount)}</strong><div className="order-buttons">
           {order.status === 'PAID' && !order.cancellationStatus && (order.fulfillmentStatus === 'SHIPPED' || order.fulfillmentStatus === 'DELIVERED') && !order.buyerConfirmedAt && <button onClick={() => void confirm(order.marketplaceOrderId)}>구매 확정</button>}
           {order.status === 'PAID' && !order.cancellationStatus && (order.fulfillmentStatus === 'READY_TO_FULFILL' || order.fulfillmentStatus === 'PROCESSING') && <button onClick={() => setAction({ orderId: order.marketplaceOrderId, type: 'cancel' })}>주문 취소</button>}
+          {order.refundAccountRequired && order.orderId && <button onClick={() => openRefundAccount(order.orderId!)}>환불 계좌 입력</button>}
           {!order.disputedAt && <button onClick={() => setAction({ orderId: order.marketplaceOrderId, type: 'dispute' })}>분쟁 요청</button>}
           {order.buyerConfirmedAt && <button onClick={() => setAction({ orderId: order.marketplaceOrderId, type: 'review' })}>후기</button>}
         </div></div>
+        {order.depositReversed && <p className="order-notice">입금이 취소되어 배송을 멈췄습니다. 거래 알림에 적힌 계좌로 다시 입금해 주세요.</p>}
+        {order.refundAccountRequired && <p className="order-notice">환불 계좌를 확인하지 못해 환불이 멈췄습니다. 계좌를 다시 입력하면 이어서 환불합니다.</p>}
         {action?.orderId === order.marketplaceOrderId && <div className="order-action">
           {action.type === 'review' && <label>평점<select value={rating} onChange={event => setRating(Number(event.target.value))}><option value="5">5점</option><option value="4">4점</option><option value="3">3점</option><option value="2">2점</option><option value="1">1점</option></select></label>}
           <label>{action.type === 'review' ? '후기' : '요청 사유'}<textarea maxLength={1000} value={reason} onChange={event => setReason(event.target.value)} /></label>

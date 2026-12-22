@@ -13,6 +13,8 @@ vi.mock('./api', () => ({
     events: vi.fn(),
     listWishlist: vi.fn(),
     notificationInbox: vi.fn(),
+    markNotificationRead: vi.fn(),
+    tossIntentStatus: vi.fn(),
     authConfig: vi.fn(() => Promise.resolve({ mode: 'LOCAL', scopes: [] }))
   }
 }));
@@ -42,5 +44,45 @@ describe('App guest storefront', () => {
 
     expect(await screen.findByRole('heading', { name: '로그인' })).toBeInTheDocument();
     expect(screen.getByText('계속하려면 로그인해 주세요.')).toBeInTheDocument();
+  });
+});
+
+describe('App virtual account notifications', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionStorage.clear();
+    vi.mocked(api.me).mockResolvedValue({ userId: 'U-1', customerId: 'C-1', roles: ['CUSTOMER'] } as never);
+    vi.mocked(api.events).mockResolvedValue({
+      content: [], totalElements: 0, totalPages: 0, number: 0, size: 24, first: true, last: true
+    } as never);
+    vi.mocked(api.listWishlist).mockResolvedValue([]);
+    vi.mocked(api.markNotificationRead).mockResolvedValue({} as never);
+  });
+
+  async function openNotification(aggregateType: string, aggregateId: string, title: string) {
+    vi.mocked(api.notificationInbox).mockResolvedValue({ unreadCount: 1, notifications: [{
+      notificationId: 'NTF-1', notificationType: aggregateType, title, message: title, aggregateType, aggregateId,
+      read: false, createdAt: '2026-12-22T00:00:00'
+    }] } as never);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '거래 알림 1개' }));
+    fireEvent.click(await screen.findByText(title, { selector: 'strong' }));
+  }
+
+  it('shows an issued account again from its notification', async () => {
+    vi.mocked(api.tossIntentStatus).mockResolvedValue({ status: 'WAITING_FOR_DEPOSIT', terminal: false,
+      payment: { virtualAccountBank: '신한은행', virtualAccountNumber: '4192837' } } as never);
+
+    await openNotification('TOSS_PAYMENT_INTENT', 'I-1', '입금 계좌가 발급되었습니다');
+
+    expect(await screen.findByText('4192837')).toBeInTheDocument();
+    expect(api.tossIntentStatus).toHaveBeenCalledWith('I-1');
+  });
+
+  it('opens the refund account form from its notification', async () => {
+    await openNotification('REFUND_ACCOUNT', 'ORD-1', '환불 계좌를 확인해 주세요');
+
+    expect(await screen.findByRole('heading', { name: '환불 계좌 입력' })).toBeInTheDocument();
+    expect(screen.getByText(/ORD-1/)).toBeInTheDocument();
   });
 });

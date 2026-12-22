@@ -154,4 +154,20 @@ describe('TicketPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: /선택 좌석 Toss 결제/ }));
     expect(checkout).toHaveBeenLastCalledWith('A2', 'CREDIT_CARD');
   });
+
+  it('asks for a refund account only when the buyer pays a seat by virtual account', async () => {
+    vi.mocked(api.joinQueue).mockResolvedValue({ status: 'ACTIVE', rank: 0 } as never);
+    vi.mocked(api.queueStatus).mockResolvedValue({ status: 'ACTIVE', rank: 0 } as never);
+    vi.mocked(api.ticketSeats).mockResolvedValue(seatMap as never);
+    const setRefundAccount = vi.fn();
+
+    render(<TicketPanel event={event} checkoutBusy={false} virtualAccountEnabled setRefundAccount={setRefundAccount}
+      checkout={vi.fn()} notify={vi.fn()} />);
+
+    const virtualAccount = await screen.findByRole('button', { name: /가상계좌/ });
+    expect(screen.queryByLabelText('예금주')).not.toBeInTheDocument();
+    fireEvent.click(virtualAccount);
+    fireEvent.change(screen.getByLabelText('예금주'), { target: { value: '김구매' } });
+    expect(setRefundAccount).toHaveBeenCalledWith(expect.objectContaining({ holderName: '김구매' }));
+  });
 });

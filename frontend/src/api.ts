@@ -17,6 +17,7 @@ import type {
   PaymentConfig,
   PaymentMethodChoice,
   RaffleStatus,
+  RefundAccount,
   QueueStatus,
   SaleEventInput,
   SandboxStatus,
@@ -453,7 +454,7 @@ export const api = {
     eventId: string,
     checkoutType: 'DIRECT' | 'RAFFLE_WINNER' | 'AUCTION_WINNER',
     amount: number,
-    options?: { seatId?: string; shippingAddressId?: string; paymentMethod?: PaymentMethodChoice }
+    options?: { seatId?: string; shippingAddressId?: string; paymentMethod?: PaymentMethodChoice; refundAccount?: RefundAccount }
   ) => {
     const suffix = checkoutType === 'DIRECT'
       ? 'checkout/toss/intents'
@@ -475,6 +476,7 @@ export const api = {
           amount,
           currency: 'KRW',
           paymentMethod: chosenMethod,
+          refundAccount: chosenMethod === 'VIRTUAL_ACCOUNT' ? options?.refundAccount : undefined,
           successUrl: `${basePath}?tossResult=success`,
           failUrl: `${basePath}?tossResult=fail`
         }
@@ -489,6 +491,10 @@ export const api = {
   cancelToss: (intentId: string) => request<TossIntent>(
     `/api/payments/toss/intents/${encodeURIComponent(intentId)}/cancel`,
     { method: 'POST' }
+  ),
+  updateRefundAccount: (orderId: string, account: RefundAccount) => request<{ status: string }>(
+    `/api/payments/toss/orders/${encodeURIComponent(orderId)}/refund-account`,
+    { method: 'PUT', body: JSON.stringify(account) }
   ),
   tossIntentStatus: (intentId: string) => request<import('./types').CheckoutStatus>(
     `/api/payments/toss/intents/${encodeURIComponent(intentId)}`
@@ -556,7 +562,8 @@ export async function openTossPayment(
       virtualAccount: {
         cashReceipt: { type: '소득공제' },
         useEscrow: true,
-        validHours: 24
+        // 서버는 이보다 긴 기한의 계좌를 받지 않는다. 그동안 재고를 붙잡아 두기 때문이다.
+        validHours: intent.virtualAccountValidHours ?? 24
       }
     });
     return;

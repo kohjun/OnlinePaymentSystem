@@ -254,6 +254,13 @@ export interface SandboxStatus {
   jweMode?: string;
 }
 
+/** 가상계좌 결제를 취소할 때 돈을 돌려받을 구매자 계좌 */
+export interface RefundAccount {
+  bankCode: string;
+  accountNumber: string;
+  holderName: string;
+}
+
 export interface PaymentConfig {
   virtualAccountEnabled?: boolean;
 }
@@ -274,11 +281,19 @@ export interface TossIntent {
   virtualAccountNumber?: string;
   virtualAccountDueDate?: string;
   depositorName?: string;
+  /** 결제창에 넘길 입금 기한. 서버가 받아 주는 기한과 같아야 한다. */
+  virtualAccountValidHours?: number;
   expiresAt?: string;
 }
 
 export interface MarketplaceOrder {
   marketplaceOrderId: string;
+  /** 결제에 쓴 주문 번호 */
+  orderId?: string;
+  /** 환불 계좌가 없거나 거절돼 환불이 멈췄다. */
+  refundAccountRequired?: boolean;
+  /** 가상계좌 입금이 취소돼 다시 입금되기를 기다린다. */
+  depositReversed?: boolean;
   sellerId: string;
   customerId?: string;
   saleEventId?: string;
