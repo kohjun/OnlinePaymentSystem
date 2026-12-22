@@ -67,8 +67,17 @@ public class InventoryReconciliationJob {
                 .findByStatusOrderByCreatedAtAsc("PENDING", PageRequest.of(0, 50));
         for (InventorySyncIssue issue : issues) {
             try {
-                if ("RESERVE_RELEASE_REQUIRED".equals(issue.getIssueType())
-                        || "ROLLBACK_RELEASE_REQUIRED".equals(issue.getIssueType())
+                if ("ROLLBACK_RELEASE_REQUIRED".equals(issue.getIssueType())) {
+                    // 선점이 실행되지 않았는데 남은 기록일 수 있다. Redis에 예약이 없으면 돌려줄 수량도 없으므로 끝난 것으로 본다.
+                    if (!resourceReservationService.releaseUncertainResource(
+                            "inventory:" + issue.getProductId(),
+                            issue.getQuantity(),
+                            issue.getReservationId())) {
+                        log.info("Rolled back hold had no Redis reservation: issueId={}, reservationId={}",
+                                issue.getIssueId(), issue.getReservationId());
+                    }
+                    resolveIssue(issue.getIssueId());
+                } else if ("RESERVE_RELEASE_REQUIRED".equals(issue.getIssueType())
                         || "RELEASE_REDIS_REQUIRED".equals(issue.getIssueType())) {
                     resourceReservationService.releaseResource(
                             "inventory:" + issue.getProductId(),
@@ -151,7 +160,9 @@ public class InventoryReconciliationJob {
                 inventorySyncIssueRepository.findById(issueId).ifPresent(issue -> {
                     int attempts = issue.getAttemptCount() + 1;
                     issue.setAttemptCount(attempts);
-                    issue.setStatus(attempts >= 20 ? "FAILED" : "PENDING");
+                    // 롤백된 선점의 취소는 Redis에 닿기만 하면 끝난다. 장애가 길다고 포기하면 줄어든 수량이 남는다.
+                    boolean giveUp = attempts >= 20 && !"ROLLBACK_RELEASE_REQUIRED".equals(issue.getIssueType());
+                    issue.setStatus(giveUp ? "FAILED" : "PENDING");
                     issue.setFailureReason(failure.getMessage());
                     inventorySyncIssueRepository.save(issue);
                 }));
@@ -163,10 +174,6 @@ public class InventoryReconciliationJob {
         if (currentOwner != null && currentOwner.toString().equals(reservation.getCustomerId())) {
             redisTemplate.delete(seatLockKey);
         }
-    }
-
-    private boolean isMissingReservationMetadata(RuntimeException failure) {
-        return failure.getMessage() != null && failure.getMessage().contains("RESERVATION_NOT_FOUND");
     }
 
     public List<InventoryMismatch> findMismatches() {

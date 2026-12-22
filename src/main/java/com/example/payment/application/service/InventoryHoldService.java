@@ -7,6 +7,7 @@ import com.example.payment.domain.repository.InventoryReservationRecordRepositor
 import com.example.payment.infrastructure.util.ResourceReservationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -14,6 +15,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 @RequiredArgsConstructor
@@ -27,6 +30,8 @@ public class InventoryHoldService {
     private final InventoryReleasePolicy releasePolicy;
     private final com.example.payment.domain.repository.InventorySyncIssueRepository syncIssues;
     private final ReservationAuthorizationFence authorizationFence;
+    @Qualifier("inventoryReleaseExecutor")
+    private final Executor inventoryReleaseExecutor;
 
     @Transactional
     public InventoryReservationRecord hold(String reservationId, String productId, String customerId,
@@ -45,12 +50,16 @@ public class InventoryHoldService {
         if (ttl.isNegative() || ttl.isZero()) {
             throw new IllegalArgumentException("Inventory hold expiry must be in the future.");
         }
+        // 응답을 받지 못해도 Redis가 선점을 나중에 실행할 수 있으므로, 부르기 전에 반환 콜백부터 등록한다.
+        AtomicReference<HoldProgress> progress = new AtomicReference<>(HoldProgress.REDIS_UNKNOWN);
+        releaseRedisUnlessHeld(reservationId, productId, quantity, progress);
         boolean reserved = resourceReservationService.reserveResource(
                 inventoryKey(productId), quantity, ttl, reservationId);
         if (!reserved) {
+            progress.set(HoldProgress.SOLD_OUT);
             throw new InsufficientInventoryException(productId, quantity);
         }
-        releaseRedisOnRollback(reservationId, productId, quantity);
+        progress.set(HoldProgress.REDIS_RESERVED);
 
         try {
             Inventory inventory = inventoryRepository.findByIdForUpdate(productId)
@@ -62,7 +71,7 @@ public class InventoryHoldService {
             inventory.setReservedQuantity(inventory.getReservedQuantity() + quantity);
             inventoryRepository.saveAndFlush(inventory);
 
-            return reservationRepository.saveAndFlush(InventoryReservationRecord.builder()
+            InventoryReservationRecord reservation = reservationRepository.saveAndFlush(InventoryReservationRecord.builder()
                     .reservationId(reservationId)
                     .productId(productId)
                     .customerId(customerId)
@@ -75,6 +84,8 @@ public class InventoryHoldService {
                     .expiresAt(expiresAt)
                     .createdAt(LocalDateTime.now())
                     .build());
+            progress.set(HoldProgress.HELD);
+            return reservation;
         } catch (RuntimeException failure) {
             inventorySyncIssueService.record(reservationId, productId, quantity,
                     "HOLD_DB_APPLY_REQUIRED", failure);
@@ -222,26 +233,54 @@ public class InventoryHoldService {
         }
     }
 
-    private void releaseRedisOnRollback(String reservationId, String productId, int quantity) {
+    private void releaseRedisUnlessHeld(String reservationId, String productId, int quantity,
+                                        AtomicReference<HoldProgress> progress) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             return;
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCompletion(int status) {
-                if (status != STATUS_ROLLED_BACK) {
+                HoldProgress reached = progress.get();
+                if (reached == HoldProgress.SOLD_OUT
+                        || (reached == HoldProgress.HELD && status != STATUS_ROLLED_BACK)) {
                     return;
                 }
-                try {
-                    resourceReservationService.releaseResource(inventoryKey(productId), quantity, reservationId);
-                } catch (RuntimeException failure) {
-                    log.error("Failed to release Redis hold after transaction rollback: reservationId={}",
-                            reservationId, failure);
-                    inventorySyncIssueService.record(reservationId, productId, quantity,
-                            "ROLLBACK_RELEASE_REQUIRED", failure);
+                if (reached == HoldProgress.REDIS_UNKNOWN) {
+                    // Redis 장애 중일 가능성이 크다. 이 스레드는 아직 DB 연결을 쥐고 있으므로 여기서 기다리지 않는다.
+                    inventoryReleaseExecutor.execute(() -> releaseOrRecord(reservationId, productId, quantity,
+                            () -> resourceReservationService.releaseUncertainResource(
+                                    inventoryKey(productId), quantity, reservationId)));
+                } else {
+                    releaseOrRecord(reservationId, productId, quantity,
+                            () -> resourceReservationService.releaseResource(
+                                    inventoryKey(productId), quantity, reservationId));
                 }
             }
         });
+    }
+
+    private void releaseOrRecord(String reservationId, String productId, int quantity, Runnable release) {
+        try {
+            release.run();
+        } catch (RuntimeException failure) {
+            log.error("Failed to release Redis hold after a failed reservation: reservationId={}, productId={}, quantity={}",
+                    reservationId, productId, quantity, failure);
+            inventorySyncIssueService.record(reservationId, productId, quantity,
+                    "ROLLBACK_RELEASE_REQUIRED", failure);
+        }
+    }
+
+    /** 선점이 어디까지 진행됐는지. 실패했을 때 Redis 수량을 돌려줘야 하는지는 이 값으로 정한다. */
+    private enum HoldProgress {
+        /** Redis 응답을 받지 못했다. 선점이 실행됐을 수도, 나중에 실행될 수도 있다. */
+        REDIS_UNKNOWN,
+        /** 재고가 부족해 Redis 수량이 줄지 않았다. */
+        SOLD_OUT,
+        /** Redis 수량은 줄었고 DB에는 아직 반영하지 못했다. */
+        REDIS_RESERVED,
+        /** DB에도 기록했다. 트랜잭션이 롤백되면 돌려줘야 한다. */
+        HELD
     }
 
     private String inventoryKey(String productId) {

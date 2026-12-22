@@ -75,6 +75,52 @@ class InventoryReconciliationJobTest {
     }
 
     @Test
+    void rolledBackHoldThatNeverReachedRedisIsResolved() {
+        var issue = pendingIssue("ROLLBACK_RELEASE_REQUIRED", 0);
+        when(resourceReservationService.releaseUncertainResource("inventory:PROD-001", 1, "HOLD-3")).thenReturn(false);
+
+        job.reconcileInventoryCounters();
+
+        assertEquals("RESOLVED", issue.getStatus());
+        assertEquals(0, issue.getAttemptCount());
+    }
+
+    @Test
+    void rolledBackHoldIsRetriedForAsLongAsRedisIsUnavailable() {
+        var issue = pendingIssue("ROLLBACK_RELEASE_REQUIRED", 19);
+        when(resourceReservationService.releaseUncertainResource("inventory:PROD-001", 1, "HOLD-3"))
+                .thenThrow(new IllegalStateException("Redis unavailable"));
+
+        job.reconcileInventoryCounters();
+
+        assertEquals("PENDING", issue.getStatus());
+        assertEquals(20, issue.getAttemptCount());
+    }
+
+    @Test
+    void committedReleaseWithoutARedisReservationStillNeedsReview() {
+        var issue = pendingIssue("RELEASE_REDIS_REQUIRED", 19);
+        when(resourceReservationService.releaseResource("inventory:PROD-001", 1, "HOLD-3"))
+                .thenThrow(new IllegalStateException("code=RESERVATION_NOT_FOUND"));
+
+        job.reconcileInventoryCounters();
+
+        assertEquals("FAILED", issue.getStatus());
+    }
+
+    private com.example.payment.domain.entity.InventorySyncIssue pendingIssue(String type, int attempts) {
+        var issue = com.example.payment.domain.entity.InventorySyncIssue.builder()
+                .issueId("ISSUE-3").reservationId("HOLD-3").productId("PROD-001")
+                .quantity(1).issueType(type).status("PENDING").attemptCount(attempts).build();
+        when(inventorySyncIssueRepository.findByStatusOrderByCreatedAtAsc(
+                org.mockito.ArgumentMatchers.eq("PENDING"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(issue));
+        when(inventorySyncIssueRepository.findById("ISSUE-3")).thenReturn(java.util.Optional.of(issue));
+        when(transactionManager.getTransaction(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.springframework.transaction.support.SimpleTransactionStatus());
+        return issue;
+    }
+
+    @Test
     void findMismatches_detectsCounterMismatch() {
         Inventory inventory = Inventory.builder()
                 .productId("PROD-001")

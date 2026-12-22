@@ -42,6 +42,8 @@ public class ResourceReservationService {
             redis.call('HSET', KEYS[1], 'available', restored)
             return tostring(restored - available)
             """, String.class);
+    /** 뒤늦게 실행되는 선점을 막는 취소 표시의 보존 기간. 끊긴 연결에 남은 명령이 처리되는 시간보다 넉넉히 길다. */
+    private static final Duration CANCEL_MARKER_TTL = Duration.ofDays(1);
     private static final TypeReference<Map<String, Object>> SCRIPT_RESULT_TYPE = new TypeReference<>() {};
 
     /**
@@ -110,9 +112,25 @@ public class ResourceReservationService {
     }
 
     /**
-     * 리소스 해제 (취소/롤백 시 사용)
+     * 리소스 해제 (취소/롤백 시 사용). 선점된 적이 없는 예약이면 예외를 던진다.
      */
     public boolean releaseResource(String resourceKey, int quantity, String reservationId) {
+        return cancelReservation(resourceKey, quantity, reservationId, Duration.ZERO);
+    }
+
+    /**
+     * 응답을 받지 못해 실행됐는지 모르는 선점을 되돌린다.
+     *
+     * 예약이 없으면 취소 표시를 남겨, 이 취소보다 늦게 실행되는 선점이 수량을 줄이지 못하게 한다.
+     * 표시가 남아 있는 동안 같은 예약 번호로는 다시 선점할 수 없다.
+     *
+     * @return 수량을 돌려줬거나 이미 취소된 예약이면 true, 선점이 실행되지 않아 돌려줄 것이 없으면 false
+     */
+    public boolean releaseUncertainResource(String resourceKey, int quantity, String reservationId) {
+        return cancelReservation(resourceKey, quantity, reservationId, CANCEL_MARKER_TTL);
+    }
+
+    private boolean cancelReservation(String resourceKey, int quantity, String reservationId, Duration markerTtl) {
         try {
             List<String> keys = Collections.singletonList(resourceKey);
 
@@ -122,7 +140,8 @@ public class ResourceReservationService {
                     SCRIPT_SERIALIZER,
                     keys,
                     String.valueOf(quantity),
-                    reservationId
+                    reservationId,
+                    String.valueOf(markerTtl.toSeconds())
             );
 
             Map<String, Object> result = readScriptResult(rawResult);
@@ -133,6 +152,9 @@ public class ResourceReservationService {
                 log.info("Resource released: key={}, quantity={}, available={}, reserved={}",
                         resourceKey, quantity, result.get("available"), result.get("reserved"));
                 return true;
+            } else if (!markerTtl.isZero() && result != null && "RESERVATION_NOT_FOUND".equals(result.get("code"))) {
+                log.info("No Redis reservation to release: key={}, reservationId={}", resourceKey, reservationId);
+                return false;
             } else {
                 log.warn("Release failed: key={}, code={}, message={}",
                         resourceKey,
