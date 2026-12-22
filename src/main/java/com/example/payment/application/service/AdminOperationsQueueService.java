@@ -11,6 +11,7 @@ import com.example.payment.domain.model.marketplace.SellerPayout;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccount;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccountStatus;
 import com.example.payment.domain.model.marketplace.SellerPayoutStatus;
+import com.example.payment.domain.model.marketplace.SellerPayoutTransfer;
 import com.example.payment.domain.model.marketplace.SellerProfile;
 import com.example.payment.domain.model.marketplace.SellerVerificationStatus;
 import com.example.payment.domain.model.payment.PaymentStatus;
@@ -20,6 +21,7 @@ import com.example.payment.domain.repository.MarketplaceReportRepository;
 import com.example.payment.domain.repository.PaymentRecordRepository;
 import com.example.payment.domain.repository.SellerPayoutAccountRepository;
 import com.example.payment.domain.repository.SellerPayoutRepository;
+import com.example.payment.domain.repository.SellerPayoutTransferRepository;
 import com.example.payment.domain.repository.SellerProfileRepository;
 import com.example.payment.presentation.dto.response.AdminOperationsQueueResponse;
 import lombok.RequiredArgsConstructor;
@@ -33,6 +35,8 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @Service
@@ -46,6 +50,7 @@ public class AdminOperationsQueueService {
     private final MarketplaceOrderRepository orderRepository;
     private final PaymentRecordRepository paymentRecordRepository;
     private final SellerPayoutRepository payoutRepository;
+    private final SellerPayoutTransferRepository payoutTransferRepository;
 
     @Transactional(readOnly = true)
     public AdminOperationsQueueResponse getQueues(Integer itemLimit) {
@@ -63,6 +68,7 @@ public class AdminOperationsQueueService {
                 marketplaceRefundFailures(pageable),
                 partialRefundReviews(pageable),
                 payoutRelease(pageable),
+                payoutRejected(pageable),
                 payoutRecovery(pageable)
         );
 
@@ -176,13 +182,25 @@ public class AdminOperationsQueueService {
     }
 
     private AdminOperationsQueueResponse.QueueSummary payoutRelease(Pageable pageable) {
-        long count = payoutRepository.countByStatus(SellerPayoutStatus.READY_FOR_RELEASE);
-        List<AdminOperationsQueueResponse.QueueItem> items = payoutRepository
-                .findByStatusOrderByCreatedAtAsc(SellerPayoutStatus.READY_FOR_RELEASE, pageable)
+        long count = payoutRepository.countReleasable();
+        List<AdminOperationsQueueResponse.QueueItem> items = payoutRepository.findReleasable(pageable)
                 .stream()
                 .map(this::payoutReleaseItem)
                 .toList();
         return queue("payoutRelease", "정산 지급 대기", count, items);
+    }
+
+    private AdminOperationsQueueResponse.QueueSummary payoutRejected(Pageable pageable) {
+        long count = payoutRepository.countResendRequired();
+        List<SellerPayout> payouts = payoutRepository.findResendRequired(pageable);
+        Map<String, SellerPayoutTransfer> transfers = payouts.isEmpty() ? Map.of() : payoutTransferRepository
+                .findCurrentByPayoutIdIn(payouts.stream().map(SellerPayout::getPayoutId).toList())
+                .stream()
+                .collect(Collectors.toMap(SellerPayoutTransfer::getPayoutId, Function.identity()));
+        List<AdminOperationsQueueResponse.QueueItem> items = payouts.stream()
+                .map(payout -> payoutRejectedItem(payout, transfers.get(payout.getPayoutId())))
+                .toList();
+        return queue("payoutRejected", "송금 거절 · 재송금 필요", count, items);
     }
 
     private AdminOperationsQueueResponse.QueueSummary payoutRecovery(Pageable pageable) {
@@ -345,6 +363,28 @@ public class AdminOperationsQueueService {
                         "scheduleType", payout.getScheduleType() != null ? payout.getScheduleType().name() : "SCHEDULED"
                 ))
                 .actions(actions(action("releasePayout", "정산 지급", "success", true)))
+                .build();
+    }
+
+    private AdminOperationsQueueResponse.QueueItem payoutRejectedItem(SellerPayout payout, SellerPayoutTransfer transfer) {
+        return AdminOperationsQueueResponse.QueueItem.builder()
+                .id(payout.getPayoutId())
+                .type("SELLER_PAYOUT_REJECTED")
+                .status(payout.getStatus().name())
+                .title("송금 거절 · " + payout.getPayoutId())
+                .ownerId(payout.getSellerId())
+                .amount(payout.getNetAmount())
+                .createdAt(payout.getCreatedAt())
+                .metadata(metadata(
+                        "sellerId", payout.getSellerId(),
+                        "sourceType", payout.getSourceType(),
+                        "sourceId", payout.getSourceId(),
+                        "netAmount", payout.getNetAmount(),
+                        "failureReason", transfer != null ? transfer.getFailureReason() : null,
+                        "transferAttempt", transfer != null ? transfer.getAttemptCount() : null,
+                        "transferReference", transfer != null ? transfer.getIdempotencyKey() : null
+                ))
+                .actions(actions(action("resendPayout", "다시 송금", "danger", true)))
                 .build();
     }
 

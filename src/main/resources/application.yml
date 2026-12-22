@@ -219,9 +219,13 @@ app:
     scheduled-delay-days: ${PAYOUT_SCHEDULED_DELAY_DAYS:0}
     auto-settlement-enabled: ${PAYOUT_AUTO_SETTLEMENT_ENABLED:true}
     auto-settlement-interval-ms: 60000
+    # 정산 계좌번호 전용 암호화 키(64자리 16진수). 비우면 개발용 키를 쓴다.
+    account-encryption-key: ${PAYOUT_ACCOUNT_ENCRYPTION_KEY:}
     transfer:
       provider: ${PAYOUT_TRANSFER_PROVIDER:TOSS_PAYOUTS_SANDBOX}
       external-adapter-enabled: ${PAYOUT_TRANSFER_ADAPTER_ENABLED:true}
+      # 임시공휴일처럼 나중에 정해진 휴일. 예: 2027-08-17,2027-12-31
+      extra-holidays: ${PAYOUT_EXTRA_HOLIDAYS:}
       toss:
         secret-key: ${PAYOUT_TOSS_SECRET_KEY:}
         security-key: ${PAYOUT_TOSS_SECURITY_KEY:}

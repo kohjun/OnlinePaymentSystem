@@ -82,9 +82,12 @@ app:
     platform-fee-rate: ${PLATFORM_FEE_RATE:0.100000}
     scheduled-delay-days: ${PAYOUT_SCHEDULED_DELAY_DAYS:1}
     auto-settlement-enabled: ${PAYOUT_AUTO_SETTLEMENT_ENABLED:true}
+    # 토스 보안 키와 다른 값이어야 한다. 없거나 같으면 준비도 점검이 기동을 막는다.
+    account-encryption-key: ${PAYOUT_ACCOUNT_ENCRYPTION_KEY:}
     transfer:
       provider: ${PAYOUT_TRANSFER_PROVIDER:}
       external-adapter-enabled: ${PAYOUT_TRANSFER_ADAPTER_ENABLED:false}
+      extra-holidays: ${PAYOUT_EXTRA_HOLIDAYS:}
       toss:
         # 수납용 TOSS_SECRET_KEY와 분리한다. 지급대행은 돈이 나가는
         # 방향이라 권한과 회전 주기를 따로 관리해야 한다.

@@ -99,7 +99,7 @@ public class TossPayoutsSandboxController {
         SellerPayout payout = sellerPayoutRepository.findById(payoutId)
                 .orElseThrow(() -> new IllegalArgumentException("Payout not found: " + payoutId));
         authorizationGuard.requireSellerAccess(payout.getSellerId());
-        SellerPayoutTransfer transfer = sellerPayoutTransferRepository.findByPayoutId(payoutId)
+        SellerPayoutTransfer transfer = sellerPayoutTransferRepository.findCurrentByPayoutId(payoutId)
                 .orElseThrow(() -> new IllegalArgumentException("Transfer has not been submitted yet for payout: " + payoutId));
 
         String normalizedOutcome = "FAILED".equalsIgnoreCase(outcome) ? "FAILED" : "COMPLETED";

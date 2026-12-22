@@ -116,6 +116,21 @@ public class TossPayoutJweCodec {
         }
     }
 
+    /**
+     * 실패 응답에서 code와 message가 든 노드를 꺼낸다. v2는 {@code {version, traceId, error: {code, message}}}로 답한다.
+     * 봉투 없이 오는 오류도 읽는다.
+     */
+    public JsonNode decryptError(String rawResponse, String hexSecurityKey) {
+        JsonNode root = decryptEnvelope(rawResponse, hexSecurityKey);
+        JsonNode body = root.path("entityBody").isObject() ? root.get("entityBody") : root;
+        for (JsonNode holder : new JsonNode[]{root, body}) {
+            if (holder.path("error").isObject()) {
+                return holder.get("error");
+            }
+        }
+        return body;
+    }
+
     private String serializePayload(Object body) {
         if (body == null) {
             return "{}";

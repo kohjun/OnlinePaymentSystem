@@ -67,6 +67,16 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
     static final java.util.concurrent.atomic.AtomicBoolean DROP_PAYOUT_RESPONSE = new java.util.concurrent.atomic.AtomicBoolean();
     static final java.util.concurrent.ConcurrentMap<String, Map<String, Object>> PAYOUTS = new java.util.concurrent.ConcurrentHashMap<>();
     static final java.util.concurrent.ConcurrentMap<String, String> PAYOUT_SELLERS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 셀러를 지워도 다시 쓸 수 없는 refSellerId. 값은 그 이름으로 만든 셀러 id다. */
+    static final java.util.concurrent.ConcurrentMap<String, String> PAYOUT_SELLER_REFS = new java.util.concurrent.ConcurrentHashMap<>();
+    static final java.util.concurrent.atomic.AtomicReference<String> PAYOUT_SELLER_STATUS =
+            new java.util.concurrent.atomic.AtomicReference<>("APPROVED");
+    /** 다음 지급 요청 한 번을 이 오류 코드로 거절한다. 송금은 만들지 않는다. */
+    static final java.util.concurrent.atomic.AtomicReference<String> REJECT_NEXT_PAYOUT =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    /** 거절한 지급 요청의 오류 코드. 계약을 어긴 요청이 조용히 넘어가지 않게 시나리오가 확인한다. */
+    static final java.util.List<String> PAYOUT_REJECTIONS = new java.util.concurrent.CopyOnWriteArrayList<>();
+    static final AtomicInteger PAYOUT_MAX_PAGE_SIZE = new AtomicInteger(10_000);
     static final String PAYOUT_SECURITY_KEY = "00112233445566778899aabbccddeeff".repeat(2);
     static final java.util.concurrent.atomic.AtomicReference<CancelResponseBarrier> PAYOUT_RESPONSE_BARRIER =
             new java.util.concurrent.atomic.AtomicReference<>();
@@ -122,6 +132,11 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
         DROP_PAYOUT_RESPONSE.set(false);
         PAYOUTS.clear();
         PAYOUT_SELLERS.clear();
+        PAYOUT_SELLER_REFS.clear();
+        PAYOUT_SELLER_STATUS.set("APPROVED");
+        REJECT_NEXT_PAYOUT.set(null);
+        PAYOUT_REJECTIONS.clear();
+        PAYOUT_MAX_PAGE_SIZE.set(10_000);
         var barrier = CANCEL_RESPONSE_BARRIER.getAndSet(null);
         if (barrier != null) barrier.releaseResponse.countDown();
         TOSS_PAYMENTS.clear();
@@ -255,15 +270,19 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
         if ("POST".equals(exchange.getRequestMethod()) && "/v2/sellers".equals(path)) {
             Map<String, Object> request = OBJECT_MAPPER.readValue(decryptPayoutBody(exchange), new TypeReference<>() {});
             var account = (Map<String, Object>) request.get("account");
+            String refSellerId = String.valueOf(request.get("refSellerId"));
             String id = "seller-" + java.util.UUID.randomUUID();
+            if (!refSellerId.matches("[A-Za-z0-9]{7,20}") || PAYOUT_SELLER_REFS.putIfAbsent(refSellerId, id) != null) {
+                sendPayoutError(exchange, 400, "INVALID_REF_SELLER_ID"); return;
+            }
             PAYOUT_SELLERS.put(id, String.valueOf(account.get("accountNumber")));
-            sendEncrypted(exchange, 200, "seller", Map.of("id", id, "refSellerId", request.get("refSellerId"), "status", "APPROVED"));
+            sendEncrypted(exchange, 200, "seller", Map.of("id", id, "refSellerId", refSellerId, "status", PAYOUT_SELLER_STATUS.get()));
             return;
         }
         if ("GET".equals(exchange.getRequestMethod()) && path.startsWith("/v2/sellers/")) {
             String id = path.substring("/v2/sellers/".length());
-            if (PAYOUT_SELLERS.containsKey(id)) sendEncrypted(exchange, 200, "seller", Map.of("id", id, "status", "APPROVED"));
-            else sendEncrypted(exchange, 404, "error", Map.of("code", "NOT_FOUND_SELLER"));
+            if (PAYOUT_SELLERS.containsKey(id)) sendEncrypted(exchange, 200, "seller", Map.of("id", id, "status", PAYOUT_SELLER_STATUS.get()));
+            else sendPayoutError(exchange, 404, "NOT_FOUND_SELLER");
             return;
         }
         if ("POST".equals(exchange.getRequestMethod()) && "/v2/payouts".equals(path)) {
@@ -271,11 +290,11 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
             java.util.List<Map<String, Object>> items = OBJECT_MAPPER.readValue(decryptPayoutBody(exchange), new TypeReference<>() {});
             Map<String, Object> request = items.get(0);
             String key = exchange.getRequestHeaders().getFirst("Idempotency-Key");
-            if (items.size() != 1 || key == null || !key.equals(request.get("refPayoutId"))) {
-                sendEncrypted(exchange, 400, "error", Map.of("code", "INVALID_IDEMPOTENCY_KEY")); return;
-            }
-            if (!PAYOUT_SELLERS.containsKey(String.valueOf(request.get("destination")))) {
-                sendEncrypted(exchange, 400, "error", Map.of("code", "NOT_FOUND_SELLER")); return;
+            String rejection = items.size() != 1 || key == null || !key.equals(request.get("refPayoutId"))
+                    ? "INVALID_IDEMPOTENCY_KEY" : payoutRejection(request);
+            if (rejection != null) {
+                PAYOUT_REJECTIONS.add(rejection);
+                sendPayoutError(exchange, 400, rejection); return;
             }
             var amount = (Map<String, Object>) request.get("amount");
             var payout = PAYOUTS.computeIfAbsent(key, ignored -> Map.of("payoutId", "payout-" + java.util.UUID.randomUUID(),
@@ -300,26 +319,61 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
             PAYOUT_LOOKUP_CALLS.incrementAndGet();
             int failureStatus = PAYOUT_LOOKUP_HTTP_STATUS.get();
             if (failureStatus != 0) {
-                sendEncrypted(exchange, failureStatus, "error", Map.of("code", "PAYOUT_LOOKUP_UNAVAILABLE")); return;
+                sendPayoutError(exchange, failureStatus, "PAYOUT_LOOKUP_UNAVAILABLE"); return;
             }
             if ("/v2/payouts".equals(path)) {
                 // 실제 API처럼 기간으로만 찾는다. refPayoutId 조회는 제공되지 않는다.
                 var query = org.springframework.web.util.UriComponentsBuilder.fromUri(exchange.getRequestURI()).build().getQueryParams();
                 String from = query.getFirst("payoutDateGte");
                 String to = query.getFirst("payoutDateLte");
-                sendEncrypted(exchange, 200, "payout", Map.of("items", PAYOUTS.values().stream()
+                String after = query.getFirst("startingAfter");
+                int limit = Math.min(PAYOUT_MAX_PAGE_SIZE.get(),
+                        query.getFirst("limit") == null ? 10 : Integer.parseInt(query.getFirst("limit")));
+                var found = PAYOUTS.values().stream()
                         .filter(value -> from.compareTo(value.get("payoutDate").toString()) <= 0
                                 && to.compareTo(value.get("payoutDate").toString()) >= 0)
-                        .map(value -> payoutItem(payoutReceipt(value))).toList()));
+                        .sorted(java.util.Comparator.comparing(value -> value.get("payoutId").toString()))
+                        .filter(value -> after == null || value.get("payoutId").toString().compareTo(after) > 0)
+                        .toList();
+                var page = found.subList(0, Math.min(limit, found.size()));
+                boolean hasMore = page.size() < found.size();
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("hasMore", hasMore);
+                body.put("size", page.size());
+                body.put("nextCursor", hasMore ? page.get(page.size() - 1).get("payoutId") : null);
+                body.put("items", page.stream().map(value -> payoutItem(payoutReceipt(value))).toList());
+                sendEncrypted(exchange, 200, "payout", body);
             } else {
                 String id = path.substring("/v2/payouts/".length());
                 var payout = PAYOUTS.values().stream().filter(value -> id.equals(value.get("payoutId"))).findFirst();
                 if (payout.isPresent()) sendEncrypted(exchange, 200, "payout", payoutItem(payoutReceipt(payout.get())));
-                else sendEncrypted(exchange, 404, "error", Map.of("code", "NOT_FOUND_PAYOUT"));
+                else sendPayoutError(exchange, 404, "NOT_FOUND_PAYOUT");
             }
             return;
         }
         sendJson(exchange, 404, Map.of("code", "NOT_FOUND"));
+    }
+
+    /** 문서로 확인한 토스의 접수 조건. 운영 코드의 달력과 상수를 쓰지 않아야 같은 실수를 잡아낸다. */
+    private static String payoutRejection(Map<String, Object> request) {
+        String injected = REJECT_NEXT_PAYOUT.getAndSet(null);
+        if (injected != null) return injected;
+        if (!PAYOUT_SELLERS.containsKey(String.valueOf(request.get("destination")))) return "NOT_FOUND_SELLER";
+        if (!java.util.Set.of("APPROVED", "PARTIALLY_APPROVED").contains(PAYOUT_SELLER_STATUS.get())) return "FORBIDDEN_SELLER_PAYOUT";
+        String description = String.valueOf(request.get("transactionDescription"));
+        if (String.valueOf(request.get("refPayoutId")).length() > 50 || description.isBlank() || description.length() > 7) {
+            return "INVALID_REQUEST";
+        }
+        if (!String.valueOf(((Map<?, ?>) request.get("amount")).get("value")).matches("[1-9][0-9]*")) return "INVALID_REQUEST";
+        if ("SCHEDULED".equals(request.get("scheduleType"))) {
+            var date = java.time.LocalDate.parse(String.valueOf(request.get("payoutDate")));
+            var today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+            boolean closed = date.getDayOfWeek().getValue() > 5
+                    || java.util.Set.of("01-01", "03-01", "05-05", "06-06", "08-15", "10-03", "10-09", "12-25")
+                            .contains(date.toString().substring(5));
+            if (closed || !date.isAfter(today) || date.isAfter(today.plusYears(1))) return "INVALID_PAYOUT_DATE";
+        }
+        return null;
     }
 
     private static Map<String, Object> payoutReceipt(Map<String, Object> stored) {
@@ -352,16 +406,25 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
     }
 
     private static void sendEncrypted(HttpExchange exchange, int status, String entityType, Object entityBody) throws IOException {
+        sendJwe(exchange, status, Map.of("version", "2022-11-16", "entityType", entityType, "entityBody", entityBody));
+    }
+
+    private static void sendJwe(HttpExchange exchange, int status, Map<String, Object> envelope) throws IOException {
         try {
             var jwe = new com.nimbusds.jose.JWEObject(new com.nimbusds.jose.JWEHeader(
                     com.nimbusds.jose.JWEAlgorithm.DIR, com.nimbusds.jose.EncryptionMethod.A256GCM),
-                    new com.nimbusds.jose.Payload(OBJECT_MAPPER.writeValueAsString(
-                            Map.of("version", "2022-11-16", "entityType", entityType, "entityBody", entityBody))));
+                    new com.nimbusds.jose.Payload(OBJECT_MAPPER.writeValueAsString(envelope)));
             jwe.encrypt(new com.nimbusds.jose.crypto.DirectEncrypter(java.util.HexFormat.of().parseHex(PAYOUT_SECURITY_KEY)));
             send(exchange, status, "text/plain; charset=utf-8", jwe.serialize());
         } catch (com.nimbusds.jose.JOSEException failure) {
             throw new IllegalStateException(failure);
         }
+    }
+
+    /** v2 오류는 entityBody 없이 error 안에 코드와 메시지를 담아 암호화해 보낸다. */
+    private static void sendPayoutError(HttpExchange exchange, int status, String code) throws IOException {
+        sendJwe(exchange, status, Map.of("version", "2022-11-16", "traceId", java.util.UUID.randomUUID().toString(),
+                "error", Map.of("code", code, "message", "Rejected by the stub")));
     }
 
     private static void sendJson(HttpExchange exchange, int status, Object body) throws IOException {

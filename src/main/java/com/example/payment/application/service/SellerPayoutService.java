@@ -15,6 +15,7 @@ import com.example.payment.domain.repository.SellerPayoutRepository;
 import com.example.payment.domain.repository.SellerPayoutTransferRepository;
 import com.example.payment.domain.repository.SettlementStatementRepository;
 import com.example.payment.presentation.dto.response.SellerPayoutResponse;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -30,6 +31,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 public class SellerPayoutService {
 
@@ -136,8 +138,13 @@ public class SellerPayoutService {
                     release(payout);
                     processed++;
                 }
-            } catch (RuntimeException ignored) {
+            } catch (PayoutTransferBlockedException blocked) {
+                // 셀러 심사나 운영자 조치를 기다리는 건이다. 조건이 풀리면 다음 주기에 진행된다.
+                log.debug("Scheduled payout is waiting: payoutId={}, code={}", payout.getPayoutId(), blocked.getCode());
+            } catch (RuntimeException exception) {
                 // Keep payout queued if seller account or gateway rejects/blocks.
+                log.warn("Scheduled payout was not released: payoutId={}, reason={}",
+                        payout.getPayoutId(), exception.getMessage());
             }
         }
         return processed;
@@ -215,6 +222,20 @@ public class SellerPayoutService {
         }
         payoutTransferCoordinator.transfer(payout);
         return toResponse(sellerPayoutRepository.findById(payout.getPayoutId()).orElseThrow());
+    }
+
+    /** 거절이 확인된 송금을 운영자가 원인을 해결한 뒤 새 송금으로 다시 보낸다. */
+    public SellerPayoutResponse resendRejectedPayout(String payoutId, String operatorId, String note) {
+        if (note == null || note.isBlank()) {
+            throw new IllegalArgumentException("거절 원인과 조치 내용을 적어야 다시 보낼 수 있습니다.");
+        }
+        SellerPayout payout = sellerPayoutRepository.findById(payoutId)
+                .orElseThrow(() -> new IllegalArgumentException("Seller payout not found: " + payoutId));
+        if (payout.getStatus() != SellerPayoutStatus.READY_FOR_RELEASE) {
+            throw new IllegalArgumentException("Only ready payouts can be resent: " + payoutId);
+        }
+        payoutTransferCoordinator.resendRejected(payout, operatorId, note.trim());
+        return toResponse(sellerPayoutRepository.findById(payoutId).orElseThrow());
     }
 
     @Transactional
@@ -326,7 +347,7 @@ public class SellerPayoutService {
 
     private SellerPayoutResponse toResponse(SellerPayout payout) {
         SellerPayoutTransfer transfer = sellerPayoutTransferRepository != null
-                ? sellerPayoutTransferRepository.findByPayoutId(payout.getPayoutId()).orElse(null)
+                ? sellerPayoutTransferRepository.findCurrentByPayoutId(payout.getPayoutId()).orElse(null)
                 : null;
         return toResponse(payout, transfer);
     }
@@ -365,7 +386,7 @@ public class SellerPayoutService {
             return Map.of();
         }
         List<String> payoutIds = payouts.stream().map(SellerPayout::getPayoutId).toList();
-        return sellerPayoutTransferRepository.findByPayoutIdIn(payoutIds).stream()
+        return sellerPayoutTransferRepository.findCurrentByPayoutIdIn(payoutIds).stream()
                 .collect(Collectors.toMap(
                         SellerPayoutTransfer::getPayoutId,
                         t -> t,

@@ -7,7 +7,7 @@ import com.example.payment.domain.model.marketplace.SellerPayoutAccountStatus;
 import com.example.payment.domain.model.marketplace.SellerProfile;
 import com.example.payment.domain.repository.SellerPayoutAccountRepository;
 import com.example.payment.domain.repository.SellerProfileRepository;
-import com.example.payment.infrastructure.gateway.TossPayoutsProperties;
+import com.example.payment.infrastructure.security.PayoutAccountNumberCipher;
 import com.example.payment.presentation.dto.request.ReviewSellerPayoutAccountRequest;
 import com.example.payment.presentation.dto.request.SubmitSellerPayoutAccountRequest;
 import com.example.payment.presentation.dto.response.SellerPayoutAccountResponse;
@@ -20,15 +20,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
-import java.util.Base64;
-import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -39,20 +32,16 @@ import java.util.UUID;
 public class SellerPayoutAccountService {
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-    private static final String DEFAULT_LOCAL_WRAPPING_SEED = "everysale-dev-payout-account-key-v1";
+    private static final String REF_SELLER_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     private final SellerPayoutAccountRepository payoutAccountRepository;
     private final SellerProfileRepository sellerProfileRepository;
+    private final PayoutAccountNumberCipher accountNumberCipher;
     private ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider;
-    private TossPayoutsProperties tossPayoutsProperties;
 
     @Autowired(required = false)
-    public void setOnboardingDependencies(
-            ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider,
-            TossPayoutsProperties tossPayoutsProperties
-    ) {
+    public void setOnboardingDependencies(ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider) {
         this.onboardingGatewayProvider = onboardingGatewayProvider;
-        this.tossPayoutsProperties = tossPayoutsProperties;
     }
 
     @Transactional(readOnly = true)
@@ -100,6 +89,8 @@ public class SellerPayoutAccountService {
         // 이전 계좌로 등록한 셀러 ID가 남으면 새 계좌를 승인해도 정산금이 이전 계좌로 나간다.
         account.setProviderSellerId(null);
         account.setProviderSellerStatus(ProviderSellerStatus.UNREGISTERED);
+        // 토스는 한 번 쓴 refSellerId를 다시 받지 않는다. 등록 응답을 잃어도 같은 값으로 재시도하도록 미리 저장한다.
+        account.setRefSellerId(newRefSellerId());
         account.setStatus(SellerPayoutAccountStatus.PENDING_REVIEW);
         account.setReviewNote(trimToNull(request.getNote()));
         account.setSubmittedAt(LocalDateTime.now());
@@ -140,6 +131,26 @@ public class SellerPayoutAccountService {
                 : "Seller payout account rejected."));
         account.setStatus(approved ? SellerPayoutAccountStatus.VERIFIED : SellerPayoutAccountStatus.REJECTED);
         return toResponse(payoutAccountRepository.save(account));
+    }
+
+    /**
+     * 토스 보안 키로 암호화된 번호를 전용 키로 다시 암호화한다.
+     *
+     * @return 옮겼거나 옮길 것이 없으면 true, 번호를 읽지 못해 그대로 두었으면 false
+     */
+    @Transactional
+    public boolean reencryptAccountNumber(String sellerId) {
+        SellerPayoutAccount account = payoutAccountRepository.findBySellerIdForUpdate(sellerId).orElse(null);
+        if (account == null || !accountNumberCipher.isLegacy(account.getAccountNumberCiphertext())) {
+            return true;
+        }
+        String accountNumber = accountNumberCipher.decrypt(account.getAccountNumberCiphertext());
+        if (accountNumber == null) {
+            return false;
+        }
+        account.setAccountNumberCiphertext(accountNumberCipher.encrypt(accountNumber));
+        payoutAccountRepository.save(account);
+        return true;
     }
 
     @Transactional
@@ -185,16 +196,18 @@ public class SellerPayoutAccountService {
             return null;
         }
         SellerProfile seller = sellerProfileRepository.findById(account.getSellerId()).orElse(null);
-        String plainAccountNumber = decryptAccountNumber(account.getAccountNumberCiphertext());
+        String plainAccountNumber = accountNumberCipher.decrypt(account.getAccountNumberCiphertext());
         if (plainAccountNumber == null || plainAccountNumber.isBlank()) {
             throw new IllegalArgumentException(
                     "저장된 계좌번호를 확인할 수 없습니다. 판매자가 계좌번호를 다시 입력해야 합니다.");
         }
-        String refSellerId = buildRefSellerId(account.getSellerId());
+        if (account.getRefSellerId() == null || account.getRefSellerId().isBlank()) {
+            account.setRefSellerId(newRefSellerId());
+        }
         SellerOnboardingGateway.SellerOnboardingResult result = gateway.registerSeller(
                 new SellerOnboardingGateway.SellerOnboardingRequest(
                         account.getSellerId(),
-                        refSellerId,
+                        account.getRefSellerId(),
                         account.getBusinessType() != null ? account.getBusinessType() : SellerBusinessType.INDIVIDUAL,
                         account.getLegalName() != null ? account.getLegalName() : account.getAccountHolderName(),
                         seller != null ? seller.getDisplayName() : account.getAccountHolderName(),
@@ -254,7 +267,7 @@ public class SellerPayoutAccountService {
             String tokenRef = trimToNull(request.getAccountRef()) != null
                     ? request.getAccountRef().trim()
                     : "tok_" + normalizeCode(request.getBankCode()) + "_" + shortId();
-            String ciphertext = encryptAccountNumber(rawAccountNumber);
+            String ciphertext = accountNumberCipher.encrypt(rawAccountNumber);
             return new ResolvedAccountMaterial(tokenRef, last4, ciphertext);
         }
         if (resolveOnboardingGateway() != null) {
@@ -269,64 +282,13 @@ public class SellerPayoutAccountService {
         return new ResolvedAccountMaterial(accountRef, last4, null);
     }
 
-    private String encryptAccountNumber(String plainDigits) {
-        try {
-            byte[] keyBytes = deriveAesKey();
-            byte[] iv = new byte[12];
-            SECURE_RANDOM.nextBytes(iv);
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(keyBytes, "AES"), new GCMParameterSpec(128, iv));
-            byte[] encrypted = cipher.doFinal(plainDigits.getBytes(StandardCharsets.UTF_8));
-            byte[] combined = new byte[iv.length + encrypted.length];
-            System.arraycopy(iv, 0, combined, 0, iv.length);
-            System.arraycopy(encrypted, 0, combined, iv.length, encrypted.length);
-            return "v1:" + Base64.getEncoder().encodeToString(combined);
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to protect payout account number", e);
+    /** 토스가 받는 7~20자 안에서 계좌마다 겹치지 않는 값을 만든다. 판매자 정보는 담지 않는다. */
+    private String newRefSellerId() {
+        StringBuilder value = new StringBuilder("ES");
+        while (value.length() < 20) {
+            value.append(REF_SELLER_ALPHABET.charAt(SECURE_RANDOM.nextInt(REF_SELLER_ALPHABET.length())));
         }
-    }
-
-    private String decryptAccountNumber(String ciphertext) {
-        if (ciphertext == null || !ciphertext.startsWith("v1:")) {
-            return null;
-        }
-        try {
-            byte[] combined = Base64.getDecoder().decode(ciphertext.substring(3));
-            byte[] iv = new byte[12];
-            byte[] encrypted = new byte[combined.length - 12];
-            System.arraycopy(combined, 0, iv, 0, 12);
-            System.arraycopy(combined, 12, encrypted, 0, encrypted.length);
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(deriveAesKey(), "AES"), new GCMParameterSpec(128, iv));
-            return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            log.warn("Could not decrypt stored account number ciphertext: {}", e.getMessage());
-            return null;
-        }
-    }
-
-    private byte[] deriveAesKey() throws Exception {
-        String configuredHex = tossPayoutsProperties != null ? tossPayoutsProperties.getSecurityKey() : null;
-        if (configuredHex != null && configuredHex.trim().matches("^[0-9a-fA-F]{64}$")) {
-            return HexFormat.of().parseHex(configuredHex.trim());
-        }
-        return MessageDigest.getInstance("SHA-256")
-                .digest(DEFAULT_LOCAL_WRAPPING_SEED.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private String buildRefSellerId(String sellerId) {
-        String cleaned = sellerId.replaceAll("[^a-zA-Z0-9_-]", "");
-        if (cleaned.length() >= 7 && cleaned.length() <= 20) {
-            return cleaned;
-        }
-        String prefixed = "ES" + cleaned;
-        if (prefixed.length() >= 7 && prefixed.length() <= 20) {
-            return prefixed;
-        }
-        if (prefixed.length() > 20) {
-            return prefixed.substring(0, 20);
-        }
-        return (prefixed + "0000000").substring(0, 12);
+        return value.toString();
     }
 
     // 프로필을 엔티티로 읽으면 계좌 잠금을 기다리는 동안 낡은 값이 남으므로 ID만 조회한다.

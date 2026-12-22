@@ -1,11 +1,13 @@
 package com.example.payment.application.service;
 
 import com.example.payment.infrastructure.persistence.redis.repository.CacheService;
+import com.example.payment.infrastructure.security.PayoutAccountNumberCipher;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -55,6 +57,9 @@ public class DistributionReadinessService {
         checks.add(mediaStorageCheck(productionMode));
         checks.add(mediaMalwareScanCheck(productionMode));
         checks.add(payoutTransferCheck(productionMode));
+        checks.add(payoutLiveCredentialsCheck(productionMode));
+        checks.add(payoutAccountEncryptionCheck(productionMode));
+        checks.add(payoutCalendarCheck());
         checks.add(operationalWorkerCheck(
                 productionMode,
                 "seller-payout-reconciliation-enabled",
@@ -354,6 +359,53 @@ public class DistributionReadinessService {
                 pass
                         ? "External seller payout transfer adapter is configured: " + provider
                         : failure
+        );
+    }
+
+    /** 테스트 키로는 돈이 움직이지 않아도 COMPLETED가 돌아올 수 있어 운영에서는 라이브 키만 허용한다. */
+    private ReadinessCheck payoutLiveCredentialsCheck(boolean productionMode) {
+        boolean tossPayouts = "TOSS_PAYOUTS".equalsIgnoreCase(property("app.payout.transfer.provider", "").trim());
+        String mode = property("app.payout.transfer.toss.mode", "test").trim();
+        boolean pass = !tossPayouts
+                || ("live".equalsIgnoreCase(mode)
+                && property("app.payout.transfer.toss.secret-key", "").trim().matches("live_g?sk_.+")
+                && PayoutAccountNumberCipher.isValidKey(property("app.payout.transfer.toss.security-key", "")));
+        return new ReadinessCheck(
+                "seller-payout-live-credentials",
+                "Seller payout live credentials",
+                pass ? "PASS" : (productionMode ? "FAIL" : "WARN"),
+                productionMode && !pass,
+                pass
+                        ? (tossPayouts ? "Toss Payouts uses live credentials." : "Toss Payouts is not the configured provider.")
+                        : "Toss Payouts needs a live secret key (live_sk_), a 64-hex security key and live mode. mode=" + mode
+        );
+    }
+
+    private ReadinessCheck payoutAccountEncryptionCheck(boolean productionMode) {
+        String key = property("app.payout.account-encryption-key", "").trim();
+        boolean separate = !key.equalsIgnoreCase(property("app.payout.transfer.toss.security-key", "").trim());
+        boolean pass = PayoutAccountNumberCipher.isValidKey(key) && separate;
+        return new ReadinessCheck(
+                "seller-payout-account-encryption",
+                "Seller payout account encryption key",
+                pass ? "PASS" : (productionMode ? "FAIL" : "WARN"),
+                productionMode && !pass,
+                pass
+                        ? "Payout account numbers use a dedicated encryption key."
+                        : "Set PAYOUT_ACCOUNT_ENCRYPTION_KEY to 64 hexadecimal characters that differ from the Toss security key."
+        );
+    }
+
+    private ReadinessCheck payoutCalendarCheck() {
+        LocalDate lastCovered = PayoutBusinessCalendar.LAST_COVERED_DATE;
+        boolean pass = LocalDate.now(PayoutBusinessCalendar.ZONE).plusMonths(6).isBefore(lastCovered);
+        return new ReadinessCheck(
+                "seller-payout-business-calendar",
+                "Seller payout business calendar",
+                pass ? "PASS" : "WARN",
+                false,
+                "Payout dates can be calculated until " + lastCovered
+                        + (pass ? "." : "; extend PayoutBusinessCalendar or payouts will stop after that date.")
         );
     }
 

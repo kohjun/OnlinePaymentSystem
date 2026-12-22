@@ -3,6 +3,7 @@ package com.example.payment.application.service;
 import com.example.payment.domain.model.marketplace.PayoutTransferStatus;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 public interface SellerPayoutTransferGateway {
 
@@ -17,9 +18,20 @@ public interface SellerPayoutTransferGateway {
         return false;
     }
 
+    /**
+     * 제공자에 등록하고 심사를 통과한 셀러에게만 보낼 수 있는지. true면 송금을 시작하기 전에
+     * 셀러 상태·한도·지급일·원 단위 금액을 확인한다.
+     */
+    default boolean requiresRegisteredSeller() {
+        return false;
+    }
+
     TransferResult transfer(TransferRequest request);
 
-    TransferResult getStatus(String providerTransferId, String idempotencyKey);
+    /**
+     * @param payoutDate 제공자 송금 ID를 모를 때 기간 조회의 중심으로 쓸 지급일
+     */
+    TransferResult getStatus(String providerTransferId, String idempotencyKey, LocalDate payoutDate);
 
     record TransferRequest(
             String payoutId,
@@ -27,22 +39,21 @@ public interface SellerPayoutTransferGateway {
             String accountRef,
             String providerSellerId,
             String scheduleType,
-            java.time.LocalDate payoutDate,
+            LocalDate payoutDate,
             String transactionDescription,
             BigDecimal amount,
             String currency,
             String idempotencyKey
     ) {
-        public TransferRequest(
-                String payoutId,
-                String sellerId,
-                String accountRef,
-                BigDecimal amount,
-                String currency,
-                String idempotencyKey
-        ) {
-            this(payoutId, sellerId, accountRef, null, "SCHEDULED", null, null, amount, currency, idempotencyKey);
-        }
+    }
+
+    /** 영수증이 없는 결과가 무엇을 증명하는지. 대부분은 아무것도 증명하지 않는다. */
+    enum Proof {
+        NONE,
+        /** 제공자가 검증 오류로 거절했거나 요청을 보내기 전에 멈춰 송금이 만들어지지 않았다. */
+        NOT_CREATED,
+        /** 지급일 주변을 끝까지 조회했지만 없었다. 이것만으로는 실패로 보지 않는다. */
+        ABSENT
     }
 
     // Provider observations are not final ledger decisions; the writer verifies receipt evidence.
@@ -52,8 +63,14 @@ public interface SellerPayoutTransferGateway {
             String failureReason,
             String referenceKey,
             BigDecimal amount,
-            String currency
+            String currency,
+            Proof proof
     ) {
+        public TransferResult(PayoutTransferStatus status, String providerTransferId, String failureReason,
+                              String referenceKey, BigDecimal amount, String currency) {
+            this(status, providerTransferId, failureReason, referenceKey, amount, currency, Proof.NONE);
+        }
+
         public TransferResult(PayoutTransferStatus status, String providerTransferId, String failureReason) {
             this(status, providerTransferId, failureReason, null, null, null);
         }
@@ -64,6 +81,14 @@ public interface SellerPayoutTransferGateway {
 
         public static TransferResult succeeded(String providerTransferId) {
             return new TransferResult(PayoutTransferStatus.SUCCEEDED, providerTransferId, null);
+        }
+
+        public static TransferResult notCreated(String referenceKey, String reason) {
+            return new TransferResult(PayoutTransferStatus.FAILED, null, reason, referenceKey, null, null, Proof.NOT_CREATED);
+        }
+
+        public static TransferResult absent(String reason) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, null, reason, null, null, null, Proof.ABSENT);
         }
     }
 }

@@ -37,6 +37,7 @@ import org.springframework.web.client.RestTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Map;
 import java.util.Optional;
 
@@ -160,7 +161,8 @@ class TossSettlementWebhookTest {
         TossPayoutsSandboxGateway sandbox = new TossPayoutsSandboxGateway(jweCodec, properties);
         transfer.setProvider(TossPayoutsSandboxGateway.PROVIDER_NAME);
         String providerId = sandbox.transfer(new SellerPayoutTransferGateway.TransferRequest(
-                "PO-1", "SELLER-1", "tok_1", transfer.getAmount(), "KRW", REF)).providerTransferId();
+                "PO-1", "SELLER-1", "tok_1", "ts_1", "SCHEDULED", LocalDate.of(2026, 11, 20),
+                PayoutSubmissionPolicy.TRANSACTION_DESCRIPTION, transfer.getAmount(), "KRW", REF)).providerTransferId();
         transfer.setProviderTransferId(providerId);
         sandbox.forceSandboxPayoutOutcome(providerId, REF, "COMPLETED", null, null);
 
@@ -272,7 +274,8 @@ class TossSettlementWebhookTest {
                 mock(RefundLedgerWriter.class), mock(RefundRecoveryService.class));
         service.setSettlementWebhookDependencies(jweCodec, properties, transfers, payouts,
                 new PayoutTransferClaimWriter(payouts, transfers, mock(MarketplaceOrderRepository.class),
-                        mock(CommerceSettlementGuard.class)),
+                        mock(CommerceSettlementGuard.class), accounts,
+                        new PayoutSubmissionPolicy(new PayoutBusinessCalendar(""), properties)),
                 sellers, accounts, notifications, payoutGateways, sellerGateways,
                 mock(PlatformTransactionManager.class));
         return service;

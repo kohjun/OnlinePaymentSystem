@@ -135,35 +135,36 @@ public class TossPayoutsSandboxGateway implements SellerPayoutTransferGateway, S
     }
 
     @Override
+    public boolean requiresRegisteredSeller() {
+        return true;
+    }
+
+    @Override
     public TransferResult transfer(TransferRequest request) {
         if (request == null || request.idempotencyKey() == null || request.idempotencyKey().isBlank()) {
-            return new TransferResult(PayoutTransferStatus.FAILED, null, "INVALID_REQUEST: idempotencyKey is required",
-                    null, request == null ? null : request.amount(), request == null ? null : request.currency());
+            return TransferResult.notCreated(null, "INVALID_REQUEST: idempotencyKey is required");
         }
         if (request.amount() == null || request.amount().compareTo(BigDecimal.ZERO) <= 0) {
-            return new TransferResult(PayoutTransferStatus.FAILED, null, "INVALID_AMOUNT: Transfer amount must be positive",
-                    request.idempotencyKey(), request.amount(), request.currency());
+            return TransferResult.notCreated(request.idempotencyKey(), "INVALID_AMOUNT: Transfer amount must be positive");
+        }
+        if (request.providerSellerId() == null || request.providerSellerId().isBlank()) {
+            return TransferResult.notCreated(request.idempotencyKey(), "INVALID_SELLER_INFO: Registered seller id is required");
+        }
+        if (request.transactionDescription() == null || request.transactionDescription().length() > 7) {
+            return TransferResult.notCreated(request.idempotencyKey(), "INVALID_REQUEST: transactionDescription must be at most 7 characters");
         }
         SandboxPayout existing = payoutsByRef.get(request.idempotencyKey());
         if (existing != null) {
             return existing.toTransferResult();
         }
 
-        String scheduleType = request.scheduleType() != null ? request.scheduleType()
-                : (properties != null ? properties.getDefaultScheduleType() : "SCHEDULED");
-        LocalDate payoutDate = request.payoutDate() != null ? request.payoutDate() : LocalDate.now();
-        String destination = request.providerSellerId() != null && !request.providerSellerId().isBlank()
-                ? request.providerSellerId()
-                : request.accountRef();
-
         Map<String, Object> payoutItem = new LinkedHashMap<>();
         payoutItem.put("refPayoutId", request.idempotencyKey());
-        payoutItem.put("destination", destination);
-        payoutItem.put("scheduleType", scheduleType);
-        payoutItem.put("payoutDate", payoutDate.toString());
+        payoutItem.put("destination", request.providerSellerId());
+        payoutItem.put("scheduleType", request.scheduleType());
+        payoutItem.put("payoutDate", String.valueOf(request.payoutDate()));
         payoutItem.put("amount", Map.of("currency", request.currency(), "value", request.amount()));
-        payoutItem.put("transactionDescription",
-                request.transactionDescription() != null ? request.transactionDescription() : "EverySale 정산금");
+        payoutItem.put("transactionDescription", request.transactionDescription());
 
         String encryptedRequest = jweCodec.encrypt(List.of(payoutItem), effectiveSecurityKey);
         JsonNode decryptedRequest = jweCodec.decryptEnvelope(encryptedRequest, effectiveSecurityKey);
@@ -185,19 +186,21 @@ public class TossPayoutsSandboxGateway implements SellerPayoutTransferGateway, S
         payoutsById.put(providerTransferId, created);
 
         log.info("Queued async Toss v2 sandbox payout via JWE: payoutId={}, providerTransferId={}, amount={}, schedule={}",
-                request.payoutId(), providerTransferId, request.amount(), scheduleType);
+                request.payoutId(), providerTransferId, request.amount(), request.scheduleType());
         return created.toTransferResult();
     }
 
     @Override
-    public TransferResult getStatus(String providerTransferId, String idempotencyKey) {
+    public TransferResult getStatus(String providerTransferId, String idempotencyKey, LocalDate payoutDate) {
         SandboxPayout found = (idempotencyKey != null ? payoutsByRef.get(idempotencyKey) : null);
         if (found == null && providerTransferId != null) {
             found = payoutsById.get(providerTransferId);
         }
         if (found == null) {
-            return new TransferResult(PayoutTransferStatus.UNKNOWN, providerTransferId,
-                    "PAYOUT_NOT_FOUND: Sandbox payout transfer not found yet", idempotencyKey, null, null);
+            return providerTransferId == null
+                    ? TransferResult.absent("PAYOUT_NOT_FOUND: Sandbox payout transfer not found yet")
+                    : new TransferResult(PayoutTransferStatus.UNKNOWN, providerTransferId,
+                            "PAYOUT_NOT_FOUND: Sandbox payout transfer not found yet");
         }
         int poll = found.pollCount.incrementAndGet();
         if ("REQUESTED".equals(found.providerStatus)) {
@@ -286,12 +289,7 @@ public class TossPayoutsSandboxGateway implements SellerPayoutTransferGateway, S
         }
 
         TransferResult toTransferResult() {
-            PayoutTransferStatus mapped = switch (providerStatus) {
-                case "COMPLETED" -> PayoutTransferStatus.SUCCEEDED;
-                case "REQUESTED", "IN_PROGRESS" -> PayoutTransferStatus.PROCESSING;
-                case "FAILED", "CANCELED" -> PayoutTransferStatus.FAILED;
-                default -> PayoutTransferStatus.UNKNOWN;
-            };
+            PayoutTransferStatus mapped = TossPayoutsSellerPayoutTransferGateway.mapTossPayoutStatus(providerStatus);
             String combinedReason = failureCode != null
                     ? (failureMessage != null ? failureCode + ": " + failureMessage : failureCode)
                     : failureMessage;

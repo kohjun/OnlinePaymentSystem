@@ -23,6 +23,8 @@ import com.example.payment.domain.repository.SellerPayoutRepository;
 import com.example.payment.domain.repository.SellerPayoutTransferRepository;
 import com.example.payment.domain.repository.SellerProfileRepository;
 import com.example.payment.domain.repository.SettlementStatementRepository;
+import com.example.payment.infrastructure.gateway.TossPayoutsProperties;
+import com.example.payment.infrastructure.security.PayoutAccountNumberCipher;
 import com.example.payment.presentation.dto.request.ReviewSellerPayoutAccountRequest;
 import com.example.payment.presentation.dto.request.SubmitSellerPayoutAccountRequest;
 import com.example.payment.scheduler.AutoConfirmAndSettlementJob;
@@ -98,15 +100,6 @@ class RealSettlementFlowTest {
                 .scheduleType(PayoutScheduleType.SCHEDULED)
                 .build();
 
-        SellerPayoutAccount account = SellerPayoutAccount.builder()
-                .payoutAccountId("PA-1")
-                .sellerId("SELLER-1")
-                .accountRef("tok_088_abc")
-                .providerSellerId("ts_live_1")
-                .status(SellerPayoutAccountStatus.VERIFIED)
-                .build();
-        when(accountRepo.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
-
         SellerPayoutTransfer claimed = SellerPayoutTransfer.builder()
                 .transferId("PTR-1")
                 .payoutId("PO-ASYNC-1")
@@ -116,7 +109,8 @@ class RealSettlementFlowTest {
                 .currency("KRW")
                 .status(PayoutTransferStatus.PROCESSING)
                 .build();
-        when(claimWriter.claim("PO-ASYNC-1", "TOSS_PAYOUTS")).thenReturn(new PayoutTransferClaimWriter.Claim(claimed, true));
+        when(claimWriter.claim("PO-ASYNC-1", "TOSS_PAYOUTS", false)).thenReturn(
+                new PayoutTransferClaimWriter.Claim(claimed, true, "tok_088_abc"));
         when(gateway.transfer(any())).thenReturn(new SellerPayoutTransferGateway.TransferResult(
                 PayoutTransferStatus.PROCESSING, "tp_live_1", null, "seller-payout:PO-ASYNC-1",
                 new BigDecimal("85480.00"), "KRW"));
@@ -129,7 +123,7 @@ class RealSettlementFlowTest {
         when(claimWriter.observe(any(), any())).thenReturn(updated);
 
         SellerPayoutTransferCoordinator coordinator = new SellerPayoutTransferCoordinator(
-                transferRepo, accountRepo, payoutRepo, gatewayProvider, claimWriter);
+                transferRepo, gatewayProvider, claimWriter);
         SellerPayoutTransfer result = coordinator.transfer(payout);
 
         assertEquals(PayoutTransferStatus.PROCESSING, result.getStatus());
@@ -157,8 +151,9 @@ class RealSettlementFlowTest {
         when(accountRepo.findBySellerIdForUpdate("SELLER-KYC-1")).thenReturn(Optional.empty());
         when(accountRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        SellerPayoutAccountService service = new SellerPayoutAccountService(accountRepo, sellerRepo);
-        service.setOnboardingDependencies(gatewayProvider, new com.example.payment.infrastructure.gateway.TossPayoutsProperties());
+        SellerPayoutAccountService service = new SellerPayoutAccountService(
+                accountRepo, sellerRepo, new PayoutAccountNumberCipher("", new TossPayoutsProperties()));
+        service.setOnboardingDependencies(gatewayProvider);
 
         SubmitSellerPayoutAccountRequest req = new SubmitSellerPayoutAccountRequest();
         req.setBankCode("088");

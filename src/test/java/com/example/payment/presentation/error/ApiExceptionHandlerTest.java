@@ -1,6 +1,7 @@
 package com.example.payment.presentation.error;
 
 import com.example.payment.application.service.IdempotencyConflictException;
+import com.example.payment.application.service.PayoutTransferBlockedException;
 import com.example.payment.infrastructure.tenancy.TenantContext;
 import com.example.payment.infrastructure.util.ResourceReservationInfrastructureException;
 import org.junit.jupiter.api.AfterEach;
@@ -48,6 +49,14 @@ class ApiExceptionHandlerTest {
                 .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
                 .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_CONFLICT"))
                 .andExpect(jsonPath("$.correlationId").value("corr-test-1"))
+                .andExpect(jsonPath("$.retryable").value(false));
+    }
+
+    @Test
+    void blockedPayoutExplainsWhyWithItsOwnCode() throws Exception {
+        mockMvc.perform(get("/test/payout-blocked"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PAYOUT_SELLER_NOT_APPROVED"))
                 .andExpect(jsonPath("$.retryable").value(false));
     }
 
@@ -101,6 +110,11 @@ class ApiExceptionHandlerTest {
 
     @RestController
     static class FailureController {
+        @GetMapping("/test/payout-blocked")
+        void payoutBlocked() {
+            throw new PayoutTransferBlockedException("PAYOUT_SELLER_NOT_APPROVED", "심사 중인 셀러입니다.");
+        }
+
         @GetMapping("/test/conflict")
         void conflict() {
             throw new IdempotencyConflictException("conflict");

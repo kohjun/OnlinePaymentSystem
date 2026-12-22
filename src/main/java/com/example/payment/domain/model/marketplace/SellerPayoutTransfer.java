@@ -85,6 +85,28 @@ public class SellerPayoutTransfer {
     @Column(name = "raw_receipt_ref", length = 500)
     private String rawReceiptRef;
 
+    /** 송금을 요청할 때 목적지로 보낸 제공자 셀러 ID. 나중에 계좌가 바뀌어도 그대로 남긴다. */
+    @Column(name = "destination_seller_id", length = 100)
+    private String destinationSellerId;
+
+    /** 거절된 뒤 새 송금으로 대체된 시각. 비어 있는 행이 정산 건의 현재 송금이다. */
+    @Column(name = "superseded_at")
+    private LocalDateTime supersededAt;
+
+    @Column(name = "resent_by", length = 100)
+    private String resentBy;
+
+    @Column(name = "resend_note", length = 2000)
+    private String resendNote;
+
+    /** 제공자의 기간 조회에서 이 송금을 찾을 기준일. 지급일을 저장하기 전에 만든 송금은 생성일을 쓴다. */
+    public java.time.LocalDate lookupDate() {
+        if (payoutDate != null) {
+            return payoutDate;
+        }
+        return createdAt != null ? createdAt.toLocalDate() : null;
+    }
+
     @PrePersist
     void onCreate() {
         LocalDateTime now = LocalDateTime.now();

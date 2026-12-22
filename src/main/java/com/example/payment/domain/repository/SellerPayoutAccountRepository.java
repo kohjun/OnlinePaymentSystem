@@ -22,6 +22,9 @@ public interface SellerPayoutAccountRepository extends JpaRepository<SellerPayou
     @Query("select account from SellerPayoutAccount account where account.sellerId = :sellerId")
     Optional<SellerPayoutAccount> findBySellerIdForUpdate(@Param("sellerId") String sellerId);
 
+    @Query("select account.sellerId from SellerPayoutAccount account where account.accountNumberCiphertext like 'v1:%'")
+    List<String> findSellerIdsWithLegacyAccountNumber();
+
     boolean existsBySellerIdAndStatus(String sellerId, SellerPayoutAccountStatus status);
 
     long countByStatus(SellerPayoutAccountStatus status);

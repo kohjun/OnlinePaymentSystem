@@ -87,6 +87,10 @@ public class SellerPayoutAccount {
     @Column(name = "contact_phone", length = 40)
     private String contactPhone;
 
+    /** 제공자에 등록할 때 쓰는 우리 쪽 셀러 참조값. 계좌를 다시 제출할 때마다 새로 만든다. */
+    @Column(name = "ref_seller_id", length = 20, unique = true)
+    private String refSellerId;
+
     @Column(name = "provider_seller_id", length = 100)
     private String providerSellerId;
 
