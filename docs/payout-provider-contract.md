@@ -67,4 +67,4 @@
    - 같은 `refPayoutId` 를 다시 보냈을 때와 `Idempotency-Key` 헤더의 동작. 가이드는 중복 지급을 막으려면 멱등키 헤더를 보내고 오류 뒤에도 바꾸지 말라고 안내한다.
    - 위의 거절 코드를 받으면 지급이 만들어지지 않는다는 것. 재송금이 새 키를 쓰는 근거다.
 4. 운영 환경에 `PAYOUT_TOSS_SECRET_KEY`(`live_`), `PAYOUT_TOSS_SECURITY_KEY`, `PAYOUT_TOSS_MODE=live`, 토스 키와 다른 `PAYOUT_ACCOUNT_ENCRYPTION_KEY` 를 넣고 `scripts/verify-production-env.ps1` 을 통과시킨다. 계좌 암호화 키는 잃어버리면 복구할 수 없으므로 따로 백업한다.
-5. 임시공휴일이 공고되면 `PAYOUT_EXTRA_HOLIDAYS` 에 더하고, 2030년 안에 영업일 표를 연장한다.
+5. 임시공휴일이 공고되면 `PAYOUT_EXTRA_HOLIDAYS` 에 더한다. 2028년 이후 공휴일은 월력요항 발표 전에 계산한 값이므로, 해마다 월력요항이 나오면 영업일 표와 대조하고 2030년 안에 표를 연장한다.
