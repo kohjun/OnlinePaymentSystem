@@ -3,15 +3,20 @@ package com.example.payment;
 import com.example.payment.application.service.InventoryHoldService;
 import com.example.payment.application.service.InventoryReleasePolicy;
 import com.example.payment.application.service.InventorySyncIssueService;
+import com.example.payment.application.service.ReservationOrchestrator;
+import com.example.payment.application.service.ReservationService;
 import com.example.payment.application.temporal.CompleteReservationActivitiesImpl;
 import com.example.payment.application.temporal.CompleteReservationWorkflow;
 import com.example.payment.application.temporal.CompleteReservationWorkflowImpl;
 import com.example.payment.application.temporal.ReservationWorkflowCommand;
+import com.example.payment.domain.entity.InventoryReservationRecord;
 import com.example.payment.domain.entity.InventorySyncIssue;
+import com.example.payment.domain.exception.ReservationException;
 import com.example.payment.domain.model.inventory.Inventory;
 import com.example.payment.domain.repository.InventoryRepository;
 import com.example.payment.domain.repository.InventoryReservationRecordRepository;
 import com.example.payment.domain.repository.InventorySyncIssueRepository;
+import com.example.payment.infrastructure.persistence.redis.repository.CacheService;
 import com.example.payment.infrastructure.util.ResourceReservationInfrastructureException;
 import com.example.payment.infrastructure.util.ResourceReservationService;
 import com.example.payment.presentation.dto.request.CompleteReservationRequest;
@@ -25,6 +30,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -40,6 +46,13 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 /**
  * Redis가 응답하지 않아 선점 결과를 모를 때의 수량을 실제 Redis와 PostgreSQL로 확인한다.
@@ -62,6 +75,8 @@ class ReservationUnknownHoldIntegrationTest extends TestcontainersIntegrationSup
     @Autowired private InventorySyncIssueService issueService;
     @Autowired private InventoryHoldService holds;
     @Autowired private InventoryReleasePolicy releasePolicy;
+    @Autowired private ReservationOrchestrator orchestrator;
+    @Autowired private CacheService cacheService;
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private RedisTemplate<String, Object> redisTemplate;
     @Autowired private JdbcTemplate jdbc;
@@ -84,9 +99,7 @@ class ReservationUnknownHoldIntegrationTest extends TestcontainersIntegrationSup
     @Test
     void lateReserveScriptIsReturnedAfterEveryAttemptTimedOut() throws Exception {
         saveInventory();
-        // 선점 스크립트만 캐시에 둔다. 멈춘 동안 보낸 해제는 실행되지 않으므로 대사 작업이 되돌려야 한다.
-        redisCli("SCRIPT", "FLUSH");
-        redis.reserveResource(key + ":warm-up", 1, Duration.ofMinutes(5), "WARM-UP-" + UUID.randomUUID());
+        cacheOnlyTheReserveScript();
         redisCli("CLIENT", "PAUSE", "60000", "WRITE");
 
         String workflowId = "unknown-hold-" + UUID.randomUUID();
@@ -167,6 +180,75 @@ class ReservationUnknownHoldIntegrationTest extends TestcontainersIntegrationSup
         assertTrue(activities.confirmInventory(command).isSuccess());
         assertRedis(STOCK - 1, 0);
         assertDatabase(STOCK - 1, 0);
+    }
+
+    @Test
+    void standaloneReservationThatTimedOutIsReturnedByReconciliation() throws Exception {
+        cacheOnlyTheReserveScript();
+        redisCli("CLIENT", "PAUSE", "60000", "WRITE");
+
+        assertEquals("SYSTEM_ERROR",
+                orchestrator.createInventoryReservationOnly(productId, "CUS-UNKNOWN-HOLD", 1, "test").getErrorCode());
+
+        InventorySyncIssue issue = onlyIssue();
+        assertEquals("ROLLBACK_RELEASE_REQUIRED", issue.getIssueType());
+        assertTrue(reservations.findById(issue.getReservationId()).isEmpty());
+
+        redisCli("CLIENT", "UNPAUSE");
+        assertRedis(STOCK - 1, 1);
+
+        reconcile();
+
+        assertRedis(STOCK, 0);
+        assertEquals("RESOLVED", onlyIssue().getStatus());
+    }
+
+    @Test
+    void standaloneReservationReturnsItsHoldAtOnceWhenOnlyTheResponseWasLost() {
+        ResourceReservationService responseLost = spy(redis);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            assertRedis(STOCK - 1, 1);
+            throw new ResourceReservationInfrastructureException("response lost");
+        }).when(responseLost).reserveResource(anyString(), anyInt(), any(), anyString());
+
+        assertThrows(ReservationException.class, () -> reserveStandalone(
+                new ReservationService(cacheService, responseLost, reservations, issueService)));
+
+        assertRedis(STOCK, 0);
+        assertTrue(issuesForProduct().isEmpty());
+    }
+
+    @Test
+    void standaloneReservationThatTheDatabaseRejectedIsReturnedAfterRedisRecovers() throws Exception {
+        cacheOnlyTheReserveScript();
+        InventoryReservationRecordRepository failing = mock(InventoryReservationRecordRepository.class);
+        when(failing.saveAndFlush(any(InventoryReservationRecord.class))).thenAnswer(invocation -> {
+            redisCli("CLIENT", "PAUSE", "60000", "WRITE");
+            throw new DataAccessResourceFailureException("connection lost");
+        });
+
+        assertThrows(ReservationException.class, () -> reserveStandalone(
+                new ReservationService(cacheService, redis, failing, issueService)));
+
+        assertEquals("ROLLBACK_RELEASE_REQUIRED", onlyIssue().getIssueType());
+        redisCli("CLIENT", "UNPAUSE");
+        assertRedis(STOCK - 1, 1);
+
+        reconcile();
+
+        assertRedis(STOCK, 0);
+        assertEquals("RESOLVED", onlyIssue().getStatus());
+    }
+
+    private void reserveStandalone(ReservationService service) {
+        service.reserveInventory("TX-UNKNOWN-HOLD", productId, "CUS-UNKNOWN-HOLD", 1, "test");
+    }
+
+    /** 멈춘 동안 보낸 선점은 풀린 뒤 실행되고, 해제는 스크립트가 없어 실행되지 않게 한다. 되돌리는 일은 대사 작업에 남는다. */
+    private void cacheOnlyTheReserveScript() throws Exception {
+        redisCli("SCRIPT", "FLUSH");
+        redis.reserveResource(key + ":warm-up", 1, Duration.ofMinutes(5), "WARM-UP-" + UUID.randomUUID());
     }
 
     private String runWorkflow(String workflowId) {

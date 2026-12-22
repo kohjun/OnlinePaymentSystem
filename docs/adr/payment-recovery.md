@@ -39,6 +39,8 @@ Successful cancellation completion clears the prior failure reason in the same t
 
 The legacy complete-reservation activity retries under one reservation ID, so a failed attempt never releases Redis: the next attempt reuses the hold, and a release that runs late could cancel it. Only after every attempt has failed does cancelReservation, finding no DB reservation, call releaseUncertainResource; its marker would reject any further retry. An attempt that finds no stock after an earlier attempt closes that attempt itself, because the workflow then ends without compensation. If Redis is still unavailable, ROLLBACK_RELEASE_REQUIRED is saved in the compensation transaction. The workflow command sequence is unchanged.
 
+The standalone reservation API (ReservationService.reserveInventory) creates a new reservation ID per request and never retries under it, so it calls releaseUncertainResource as soon as the reserve result is unknown or the DB save fails. If that release fails, it records ROLLBACK_RELEASE_REQUIRED in its own transaction; if the DB is also unavailable, only an error log with the reservation ID, product and quantity remains.
+
 Reconciliation never releases Redis for a reservation that is RESERVED or CONFIRMED in the DB. A release record left by an earlier failed attempt is resolved without touching the live hold; a later expiry or cancellation writes its own record.
 
 Fulfillment, purchase confirmation, cancellation and new payout claims use the marketplace order lock. The payout transfer is claimed before provider IO. A transfer already in flight that succeeds after refund blocking is marked RECOVERY_REQUIRED, not silently restored to normal released status.
