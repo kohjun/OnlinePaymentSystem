@@ -1,5 +1,5 @@
 -- hand_over_reservation.lua
--- 예약이 쥔 수량을 다른 예약으로 옮긴다. available과 reserved는 바뀌지 않는다.
+-- 예약이 쥔 수량을 다른 예약으로 옮긴다. available은 바뀌지 않는다.
 local key = KEYS[1]
 local quantity = tonumber(ARGV[1])
 local from_key = 'inventory:reservation:' .. ARGV[2]
@@ -30,11 +30,15 @@ if redis.call('EXISTS', to_key) == 1 then
     })
 end
 
-if redis.call('HGET', from_key, 'status') ~= 'RESERVED' then
+local from_status = redis.call('HGET', from_key, 'status')
+if from_status == 'CONFIRMED' then
+    -- Redis만 확정되고 DB에는 RESERVED로 남았던 예약이다. 확정하면서 뺀 수량을 새 예약 몫으로 다시 잡는다.
+    reserved = redis.call('HINCRBY', key, 'reserved', quantity)
+elseif from_status ~= 'RESERVED' then
     return cjson.encode({
         status = "ERROR",
         code = "RESERVATION_NOT_RESERVED",
-        message = "Reservation to hand over is not in RESERVED status"
+        message = "Reservation to hand over is not in RESERVED or CONFIRMED status"
     })
 end
 

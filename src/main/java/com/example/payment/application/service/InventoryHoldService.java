@@ -29,6 +29,8 @@ public class InventoryHoldService {
     private static final String ACTIVE_SEAT_INDEX = "ux_inventory_reservations_active_seat";
     /** 단독 예약 API가 DB 재고까지 줄여 만든 예약의 source_type. 이 값이 없는 예전 단독 예약은 DB 재고를 줄인 적이 없다. */
     public static final String STANDALONE_SOURCE = "STANDALONE_RESERVATION";
+    /** {@link #handOver}로 재고를 넘겨받을 수 있는 예약의 origin. */
+    private static final java.util.Set<String> WINNER_ORIGINS = java.util.Set.of("AUCTION_WINNER", "RAFFLE_WINNER");
 
     private final ResourceReservationService resourceReservationService;
     private final InventoryRepository inventoryRepository;
@@ -158,8 +160,7 @@ public class InventoryHoldService {
                 productId, customerId, quantity, expiresAt, origin, sourceType, sourceId, null));
         // 커밋 뒤 Redis 반영이 실패해도 재조정 작업이 이어서 처리하도록 같은 트랜잭션에 남긴다.
         syncIssues.save(com.example.payment.domain.entity.InventorySyncIssue.builder()
-                .issueId("HAND-OVER-" + java.util.UUID.nameUUIDFromBytes(
-                        reservationId.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .issueId(handOverIssueId(reservationId))
                 .reservationId(reservationId).replacedReservationId(expiredReservationId)
                 .productId(productId).quantity(quantity)
                 .issueType("HAND_OVER_REDIS_REQUIRED").status("PENDING").attemptCount(0).build());
@@ -176,6 +177,36 @@ public class InventoryHoldService {
             });
         }
         return successor;
+    }
+
+    /**
+     * 커밋 뒤 Redis 반영이 실패해 아직 Redis에 없는 승계 예약을, 확정하기 전에 먼저 옮긴다.
+     * 결제한 구매자를 재조정 작업이 돌기 전이라는 이유로 환불하지 않기 위해서다.
+     *
+     * 호출자가 예약 행을 잠근 채 부른다. 재조정 작업과 겹쳐도 스크립트가 한 번만 옮기므로, 기록은 PENDING으로 두고
+     * 그 작업이 닫게 한다. 옮기지 못하면 예외를 그대로 던져 호출자의 트랜잭션을 되돌린다.
+     */
+    public void applyPendingHandOver(InventoryReservationRecord reservation) {
+        // 이미 풀린 예약을 Redis에 만들면 뒤이은 확정이 통과해 버린다.
+        if ("RESERVED".equals(reservation.getStatus()) && WINNER_ORIGINS.contains(reservation.getOrigin())) {
+            replayPendingHandOver(reservation.getReservationId());
+        }
+    }
+
+    private void replayPendingHandOver(String reservationId) {
+        syncIssues.findById(handOverIssueId(reservationId))
+                .filter(issue -> "PENDING".equals(issue.getStatus()))
+                .ifPresent(issue -> {
+                    // 앞 순위도 넘겨받은 예약이면 그 몫부터 옮겨야 이번 예약으로 넘길 수 있다.
+                    replayPendingHandOver(issue.getReplacedReservationId());
+                    resourceReservationService.handOverResource(inventoryKey(issue.getProductId()),
+                            issue.getQuantity(), issue.getReplacedReservationId(), reservationId);
+                });
+    }
+
+    private String handOverIssueId(String reservationId) {
+        return "HAND-OVER-" + java.util.UUID.nameUUIDFromBytes(
+                reservationId.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.example.payment.application.service;
 
 import com.example.payment.domain.entity.InventoryReservationRecord;
+import com.example.payment.domain.entity.InventorySyncIssue;
 import com.example.payment.domain.model.inventory.Inventory;
 import com.example.payment.domain.repository.InventoryRepository;
 import com.example.payment.domain.repository.InventoryReservationRecordRepository;
@@ -11,28 +12,37 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/** 선점이 끝난 뒤 Redis 수량을 돌려줄지, 돌려주지 못하면 무엇을 남길지 정하는 콜백을 검증한다. */
+/**
+ * 선점이 끝난 뒤 Redis 수량을 돌려줄지, 돌려주지 못하면 무엇을 남길지 정하는 콜백과
+ * Redis가 놓친 재고 승계를 다시 반영하는 순서를 검증한다.
+ */
 class InventoryHoldServiceTest {
 
     private static final String KEY = "inventory:PROD-1";
@@ -41,10 +51,12 @@ class InventoryHoldServiceTest {
     private final InventoryRepository inventories = mock(InventoryRepository.class);
     private final InventoryReservationRecordRepository reservations = mock(InventoryReservationRecordRepository.class);
     private final InventorySyncIssueService issues = mock(InventorySyncIssueService.class);
+    private final InventorySyncIssueRepository syncIssues = mock(InventorySyncIssueRepository.class);
     private final InventoryReleasePolicy releasePolicy = mock(InventoryReleasePolicy.class);
+    private final Map<String, InventorySyncIssue> savedIssues = new LinkedHashMap<>();
     private final List<Runnable> handedOff = new ArrayList<>();
     private final InventoryHoldService holds = new InventoryHoldService(resources, inventories, reservations, issues,
-            releasePolicy, mock(InventorySyncIssueRepository.class),
+            releasePolicy, syncIssues,
             mock(ReservationAuthorizationFence.class), handedOff::add);
 
     @BeforeEach
@@ -161,6 +173,73 @@ class InventoryHoldServiceTest {
         assertEquals("RESERVED", paying.getStatus());
         verify(reservations, never()).saveAndFlush(any());
         verifyNoInteractions(resources);
+    }
+
+    @Test
+    void handOversThatRedisMissedAreReplayedOldestFirst() {
+        InventoryReservationRecord first = reservation("RES-A", "AUCTION_WINNER", "RESERVED");
+        InventoryReservationRecord second = handOver(first, "RES-B");
+        InventoryReservationRecord third = handOver(second, "RES-C");
+
+        holds.applyPendingHandOver(third);
+
+        InOrder moves = inOrder(resources);
+        moves.verify(resources).handOverResource(KEY, 1, "RES-A", "RES-B");
+        moves.verify(resources).handOverResource(KEY, 1, "RES-B", "RES-C");
+        moves.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void replayStopsAtTheHandOverThatReconciliationAlreadyApplied() {
+        InventoryReservationRecord second = handOver(reservation("RES-A", "RAFFLE_WINNER", "RESERVED"), "RES-B");
+        InventorySyncIssue applied = savedIssues.values().iterator().next();
+        InventoryReservationRecord third = handOver(second, "RES-C");
+        applied.setStatus("RESOLVED");
+
+        holds.applyPendingHandOver(third);
+
+        verify(resources).handOverResource(KEY, 1, "RES-B", "RES-C");
+        verify(resources, never()).handOverResource(KEY, 1, "RES-A", "RES-B");
+    }
+
+    @Test
+    void failedReplayReachesTheCallerAndStaysPending() {
+        InventoryReservationRecord successor = handOver(
+                reservation("RES-A", "AUCTION_WINNER", "RESERVED"), "RES-B");
+        var redisDown = new ResourceReservationInfrastructureException("redis down");
+        when(resources.handOverResource(KEY, 1, "RES-A", "RES-B")).thenThrow(redisDown);
+
+        assertSame(redisDown, assertThrows(ResourceReservationInfrastructureException.class,
+                () -> holds.applyPendingHandOver(successor)));
+
+        assertEquals("PENDING", savedIssues.values().iterator().next().getStatus());
+    }
+
+    @ParameterizedTest(name = "origin={0}, status={1}")
+    @CsvSource({"DIRECT_INTENT, RESERVED", "CHECKOUT, RESERVED", "AUCTION_WINNER, EXPIRED", "RAFFLE_WINNER, CANCELLED"})
+    void holdsThatCannotOweAHandOverAreNotLookedUp(String origin, String status) {
+        holds.applyPendingHandOver(reservation("RES-1", origin, status));
+
+        verifyNoInteractions(syncIssues, resources);
+    }
+
+    private InventoryReservationRecord handOver(InventoryReservationRecord expired, String reservationId) {
+        when(reservations.findByIdForUpdate(expired.getReservationId())).thenReturn(Optional.of(expired));
+        when(releasePolicy.mayRelease(expired)).thenReturn(true);
+        when(syncIssues.save(any(InventorySyncIssue.class))).thenAnswer(invocation -> {
+            InventorySyncIssue issue = invocation.getArgument(0);
+            savedIssues.put(issue.getIssueId(), issue);
+            return issue;
+        });
+        when(syncIssues.findById(anyString()))
+                .thenAnswer(invocation -> Optional.ofNullable(savedIssues.get(invocation.<String>getArgument(0))));
+        return holds.handOver(expired.getReservationId(), reservationId, "CUST-2",
+                LocalDateTime.now().plusMinutes(30), expired.getOrigin(), "AUCTION_SETTLEMENT", "AUCTSET-2");
+    }
+
+    private InventoryReservationRecord reservation(String reservationId, String origin, String status) {
+        return InventoryReservationRecord.builder().reservationId(reservationId).productId("PROD-1")
+                .customerId("CUST-1").quantity(1).origin(origin).status(status).build();
     }
 
     private void redisDoesNotAnswer() {

@@ -220,6 +220,7 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
             return ReservationWorkflowStepResult.success("reservation already confirmed");
         }
         claimSeat(reservation, command);
+        holds.applyPendingHandOver(reservation);
 
         boolean confirmed = resourceReservationService.confirmResource(
                 inventoryKey(command),

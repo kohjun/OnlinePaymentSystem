@@ -3,6 +3,9 @@ package com.example.payment;
 import com.example.payment.application.service.AuctionService;
 import com.example.payment.application.service.InventoryHoldService;
 import com.example.payment.application.service.RaffleService;
+import com.example.payment.application.temporal.CompleteReservationActivitiesImpl;
+import com.example.payment.application.temporal.ReservationWorkflowCommand;
+import com.example.payment.domain.entity.InventorySyncIssue;
 import com.example.payment.domain.model.inventory.Inventory;
 import com.example.payment.domain.model.marketplace.AuctionCloseReason;
 import com.example.payment.domain.model.marketplace.AuctionSettlement;
@@ -23,8 +26,10 @@ import com.example.payment.domain.repository.RaffleEntryRepository;
 import com.example.payment.domain.repository.RaffleWinnerRepository;
 import com.example.payment.domain.repository.SaleEventRepository;
 import com.example.payment.infrastructure.security.CommerceActor;
+import com.example.payment.infrastructure.util.ResourceReservationRejectedException;
 import com.example.payment.infrastructure.util.ResourceReservationService;
 import com.example.payment.presentation.dto.request.AuctionBidRequest;
+import com.example.payment.presentation.dto.request.CompleteReservationRequest;
 import com.example.payment.presentation.dto.request.RaffleDrawRequest;
 import com.example.payment.presentation.dto.request.RaffleEntryRequest;
 import com.example.payment.scheduler.InventoryReconciliationJob;
@@ -45,6 +50,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -77,6 +83,7 @@ class WinnerOfferSuccessionIntegrationTest extends TestcontainersIntegrationSupp
     @Autowired private AuctionService auctionService;
     @Autowired private RaffleService raffleService;
     @Autowired private InventoryHoldService inventoryHoldService;
+    @Autowired private CompleteReservationActivitiesImpl activities;
     @Autowired private ResourceReservationService resourceReservationService;
     @Autowired private SaleEventRepository saleEventRepository;
     @Autowired private MarketplaceListingRepository listingRepository;
@@ -192,16 +199,73 @@ class WinnerOfferSuccessionIntegrationTest extends TestcontainersIntegrationSupp
         assertTrue(expire(first));
         String expired = first.getInventoryReservationId();
         String next = offers().get(1).getInventoryReservationId();
-        // 커밋 직후 Redis 반영이 실패한 상태로 되돌린다.
-        redisTemplate.opsForHash().put("inventory:reservation:" + expired, "status", "RESERVED");
-        redisTemplate.delete("inventory:reservation:" + next);
+        undoRedisHandOver(expired, next);
 
         reconcileSyncIssues();
 
         assertHandedOver(AUCTION_PRODUCT, expired, next);
-        assertTrue(syncIssueRepository.findAll().stream()
-                .filter(issue -> AUCTION_PRODUCT.equals(issue.getProductId()))
-                .allMatch(issue -> "RESOLVED".equals(issue.getStatus())));
+        assertSyncIssues("RESOLVED", 1);
+    }
+
+    @Test
+    void offerThatOnlyRedisConfirmedStillMovesToTheNextBidder() {
+        AuctionSettlement first = closeAuctionWithTwoBidders();
+        String expired = first.getInventoryReservationId();
+        // 확정 스크립트는 실행됐지만 응답이나 DB 커밋을 잃고 결제가 환불된 상태다.
+        assertTrue(resourceReservationService.confirmResource("inventory:" + AUCTION_PRODUCT, 1, expired));
+        assertEquals("CONFIRMED", redisStatus(expired));
+
+        assertTrue(expire(first));
+
+        String next = offers().get(1).getInventoryReservationId();
+        assertHandedOver(AUCTION_PRODUCT, expired, next);
+        reconcileSyncIssues();
+        assertHandedOver(AUCTION_PRODUCT, expired, next);
+        assertSyncIssues("RESOLVED", 1);
+
+        assertCanBeConfirmed(AUCTION_PRODUCT, next);
+        assertTrue(resourceReservationService.handOverResource("inventory:" + AUCTION_PRODUCT, 1, expired, next));
+        assertEquals("CONFIRMED", redisStatus(next));
+        assertStock(AUCTION_PRODUCT, 0, 0);
+    }
+
+    @Test
+    void successorPayingBeforeReconciliationKeepsTheUnit() {
+        bid("BIDDER-THIRD", "8600000.00");
+        bid("BIDDER-SECOND", "8700000.00");
+        bid("BIDDER-FIRST", "8800000.00");
+        auctionService.closeDueAuction(AUCTION_ID);
+        AuctionSettlement first = offers().get(0);
+        assertTrue(expire(first));
+        AuctionSettlement second = offers().get(1);
+        assertTrue(expire(second));
+        AuctionSettlement third = offers().get(2);
+        assertEquals("BIDDER-THIRD", third.getCustomerId());
+        // 두 번 모두 커밋 직후 Redis 반영에 실패해, Redis에는 첫 낙찰자의 예약만 있다.
+        undoRedisHandOver(second.getInventoryReservationId(), third.getInventoryReservationId());
+        undoRedisHandOver(first.getInventoryReservationId(), second.getInventoryReservationId());
+        ReservationWorkflowCommand payment = paymentOf(third);
+
+        // 옮길 수 없으면 확정하지 않고 실패하며, 다음 시도가 이어서 처리한다.
+        redisTemplate.opsForHash().put("inventory:reservation:" + first.getInventoryReservationId(),
+                "status", "CANCELLED");
+        assertThrows(ResourceReservationRejectedException.class, () -> activities.confirmInventory(payment));
+        assertEquals("RESERVED",
+                reservationRepository.findById(third.getInventoryReservationId()).orElseThrow().getStatus());
+        assertStock(AUCTION_PRODUCT, 0, 1);
+        redisTemplate.opsForHash().put("inventory:reservation:" + first.getInventoryReservationId(),
+                "status", "RESERVED");
+
+        assertTrue(activities.confirmInventory(payment).isSuccess());
+
+        assertPaidAfterTwoHandOvers(first, second, third);
+        assertSyncIssues("PENDING", 2);
+
+        // 뒤늦게 돈 재조정 작업은 기록만 닫는다.
+        reconcileSyncIssues();
+
+        assertPaidAfterTwoHandOvers(first, second, third);
+        assertSyncIssues("RESOLVED", 2);
     }
 
     @Test
@@ -358,6 +422,23 @@ class WinnerOfferSuccessionIntegrationTest extends TestcontainersIntegrationSupp
                 beanFactory.createBean(InventoryReconciliationJob.class), "reconcileSyncIssues");
     }
 
+    /** 커밋 직후 Redis 반영이 실패한 상태로 되돌린다. */
+    private void undoRedisHandOver(String expiredReservationId, String nextReservationId) {
+        redisTemplate.opsForHash().put("inventory:reservation:" + expiredReservationId, "status", "RESERVED");
+        redisTemplate.delete("inventory:reservation:" + nextReservationId);
+    }
+
+    private ReservationWorkflowCommand paymentOf(AuctionSettlement offer) {
+        String reservationId = offer.getInventoryReservationId();
+        return ReservationWorkflowCommand.from("WF-" + reservationId, reservationId, "ORD-" + reservationId,
+                "PAY-" + reservationId, CompleteReservationRequest.builder()
+                        .productId(AUCTION_PRODUCT).customerId(offer.getCustomerId()).quantity(1)
+                        .paymentInfo(CompleteReservationRequest.PaymentInfo.builder()
+                                .amount(new BigDecimal("8600000.00")).currency("KRW").paymentMethod("CREDIT_CARD")
+                                .build())
+                        .build());
+    }
+
     private List<AuctionSettlement> offers() {
         return settlementRepository.findBySaleEventIdOrderByOfferSequenceAsc(AUCTION_ID);
     }
@@ -368,6 +449,23 @@ class WinnerOfferSuccessionIntegrationTest extends TestcontainersIntegrationSupp
         assertEquals("CANCELLED", redisStatus(expiredReservationId));
         assertEquals("RESERVED", redisStatus(nextReservationId));
         assertStock(productId, 0, 1);
+    }
+
+    private void assertPaidAfterTwoHandOvers(AuctionSettlement first, AuctionSettlement second,
+                                             AuctionSettlement third) {
+        assertEquals("CANCELLED", redisStatus(first.getInventoryReservationId()));
+        assertEquals("CANCELLED", redisStatus(second.getInventoryReservationId()));
+        assertEquals("CONFIRMED", redisStatus(third.getInventoryReservationId()));
+        assertEquals("CONFIRMED",
+                reservationRepository.findById(third.getInventoryReservationId()).orElseThrow().getStatus());
+        assertStock(AUCTION_PRODUCT, 0, 0);
+    }
+
+    private void assertSyncIssues(String status, int count) {
+        assertEquals(Collections.nCopies(count, status), syncIssueRepository.findAll().stream()
+                .filter(issue -> AUCTION_PRODUCT.equals(issue.getProductId()))
+                .map(InventorySyncIssue::getStatus)
+                .toList());
     }
 
     private void assertCanBeConfirmed(String productId, String reservationId) {

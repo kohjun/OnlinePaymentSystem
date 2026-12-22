@@ -217,7 +217,7 @@ public class ResourceReservationService {
     }
 
     /**
-     * 예약이 쥔 수량을 다른 예약으로 옮긴다. 가용·예약 수량은 바뀌지 않아 그 사이 다른 구매자가 끼어들 수 없다.
+     * 예약이 쥔 수량을 다른 예약으로 옮긴다. 가용 수량은 바뀌지 않아 그 사이 다른 구매자가 끼어들 수 없다.
      */
     public boolean handOverResource(String resourceKey, int quantity, String fromReservationId, String toReservationId) {
         try {
