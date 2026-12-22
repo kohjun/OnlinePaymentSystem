@@ -6,16 +6,20 @@ import com.example.payment.application.service.RaffleService;
 import com.example.payment.application.service.StandbyQueueService;
 import com.example.payment.domain.model.marketplace.AuctionBidStatus;
 import com.example.payment.domain.model.marketplace.ListingStatus;
+import com.example.payment.domain.model.marketplace.RaffleCheckoutStatus;
 import com.example.payment.domain.model.marketplace.RaffleEntryStatus;
+import com.example.payment.domain.model.marketplace.RaffleWinner;
 import com.example.payment.domain.model.marketplace.SaleEventStatus;
 import com.example.payment.domain.repository.AuctionBidRepository;
 import com.example.payment.domain.repository.AuctionSettlementRepository;
 import com.example.payment.domain.repository.MarketplaceListingRepository;
+import com.example.payment.domain.repository.MarketplaceNotificationRepository;
 import com.example.payment.domain.repository.RaffleEntryRepository;
 import com.example.payment.domain.repository.RaffleWinnerRepository;
 import com.example.payment.domain.repository.SaleEventRepository;
 import com.example.payment.infrastructure.tenancy.TenantContext;
 import com.example.payment.presentation.dto.request.AuctionBidRequest;
+import com.example.payment.presentation.dto.request.RaffleDrawRequest;
 import com.example.payment.presentation.dto.request.RaffleEntryRequest;
 import com.example.payment.presentation.dto.response.RaffleEntryResponse;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +44,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -76,6 +81,9 @@ class MarketplaceConcurrencyIntegrationTest extends TestcontainersIntegrationSup
 
     @Autowired
     private RaffleWinnerRepository raffleWinnerRepository;
+
+    @Autowired
+    private MarketplaceNotificationRepository notificationRepository;
 
     @Autowired
     private RedisTemplate<String, Object> redisTemplate;
@@ -255,6 +263,48 @@ class MarketplaceConcurrencyIntegrationTest extends TestcontainersIntegrationSup
                 RAFFLE_EVENT_ID,
                 RaffleEntryStatus.ENTERED
         ));
+    }
+
+    @Test
+    void everyExpiredRaffleWinnerIsNotifiedExactlyOnce() {
+        List<String> customers = List.of("RAFFLE-EXPIRY-1", "RAFFLE-EXPIRY-2");
+        for (String customerId : customers) {
+            RaffleEntryRequest entry = new RaffleEntryRequest();
+            entry.setCustomerId(customerId);
+            raffleService.enter(
+                    RAFFLE_EVENT_ID,
+                    new com.example.payment.infrastructure.security.CommerceActor("USER-" + customerId, customerId),
+                    entry);
+        }
+        RaffleDrawRequest draw = new RaffleDrawRequest();
+        draw.setWinnerCount(customers.size());
+        raffleService.draw(RAFFLE_EVENT_ID, draw);
+
+        List<RaffleWinner> winners = raffleWinnerRepository.findBySaleEventIdOrderByCreatedAtAsc(RAFFLE_EVENT_ID);
+        assertEquals(Set.copyOf(customers),
+                winners.stream().map(RaffleWinner::getCustomerId).collect(Collectors.toSet()));
+        // 처음 뽑힌 당첨자는 모두 순번 1이라 순번만으로는 만료 알림을 구분할 수 없다.
+        assertTrue(winners.stream().allMatch(winner -> winner.getOfferSequence() == 1));
+
+        LocalDateTime afterExpiry = LocalDateTime.now(ZoneOffset.UTC).plusDays(1);
+        winners.forEach(winner ->
+                assertTrue(raffleService.expireWinnerOffer(winner.getWinnerId(), afterExpiry)));
+        customers.forEach(customerId -> assertEquals(1, expiredOfferNotifications(customerId), customerId));
+
+        // 같은 만료를 다시 처리하더라도(상태가 PENDING으로 되돌아간 경우) 알림은 늘지 않는다.
+        raffleWinnerRepository.findBySaleEventIdOrderByCreatedAtAsc(RAFFLE_EVENT_ID).forEach(winner -> {
+            winner.setCheckoutStatus(RaffleCheckoutStatus.PENDING);
+            raffleWinnerRepository.save(winner);
+            assertTrue(raffleService.expireWinnerOffer(winner.getWinnerId(), afterExpiry));
+        });
+        customers.forEach(customerId -> assertEquals(1, expiredOfferNotifications(customerId), customerId));
+    }
+
+    private long expiredOfferNotifications(String customerId) {
+        return notificationRepository.findAll().stream()
+                .filter(notification -> "RAFFLE_WINNER_OFFER_EXPIRED".equals(notification.getNotificationType()))
+                .filter(notification -> customerId.equals(notification.getRecipientCustomerId()))
+                .count();
     }
 
     @Test

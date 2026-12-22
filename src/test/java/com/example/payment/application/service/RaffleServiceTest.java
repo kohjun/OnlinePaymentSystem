@@ -37,7 +37,9 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -172,6 +174,36 @@ class RaffleServiceTest {
                 org.mockito.ArgumentMatchers.eq("RAFFLE_WINNER"),
                 any()
         );
+    }
+
+    @Test
+    void expiryNotificationKeysDifferBetweenWinnersSharingAnOfferSequence() {
+        stubLiveRaffle();
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        for (int index = 1; index <= 2; index++) {
+            when(winnerRepository.findById("WIN-" + index)).thenReturn(Optional.of(RaffleWinner.builder()
+                    .winnerId("WIN-" + index)
+                    .saleEventId("EVT-RAFFLE")
+                    .entryId("ENTRY-" + index)
+                    .customerId("CUST-" + index)
+                    .checkoutStatus(RaffleCheckoutStatus.PENDING)
+                    .offerSequence(1)
+                    .inventoryReservationId("RES-" + index)
+                    .createdAt(now.minusHours(1))
+                    .checkoutExpiresAt(now.minusMinutes(1))
+                    .build()));
+            when(inventoryHoldService.releaseForOfferExpiry("RES-" + index)).thenReturn(true);
+        }
+
+        assertTrue(service.expireWinnerOffer("WIN-1", now));
+        assertTrue(service.expireWinnerOffer("WIN-2", now));
+
+        for (int index = 1; index <= 2; index++) {
+            verify(notificationService).notifyCustomer(
+                    eq("CUST-" + index), eq("RAFFLE_WINNER_OFFER_EXPIRED"), any(), any(),
+                    eq("RAFFLE_WINNER"), eq("WIN-" + index),
+                    eq("raffle:EVT-RAFFLE:offer-expired:1:CUST-" + index));
+        }
     }
 
     @Test
