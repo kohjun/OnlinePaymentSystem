@@ -219,6 +219,10 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
         if ("CONFIRMED".equals(reservation.getStatus())) {
             return ReservationWorkflowStepResult.success("reservation already confirmed");
         }
+        if (!"RESERVED".equals(reservation.getStatus())) {
+            // 확정 전에 외부에서 환불돼 재고가 이미 넘어간 예약이다. Redis 반영이 늦으면 아래 확정은 통과해 버린다.
+            return ReservationWorkflowStepResult.failure("이미 만료되거나 취소된 예약이라 확정 실패");
+        }
         claimSeat(reservation, command);
         holds.applyPendingHandOver(reservation);
 

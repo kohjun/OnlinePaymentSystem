@@ -269,6 +269,28 @@ class WinnerOfferSuccessionIntegrationTest extends TestcontainersIntegrationSupp
     }
 
     @Test
+    void expiredWinnerCannotConfirmTheUnitThatMovedToTheNextBidder() {
+        AuctionSettlement first = closeAuctionWithTwoBidders();
+        assertTrue(expire(first));
+        AuctionSettlement next = offers().get(1);
+        String expired = first.getInventoryReservationId();
+        // 확정을 기다리던 결제가 외부에서 취소돼 재고가 넘어갔지만, Redis에는 아직 앞 순위의 예약만 있다.
+        undoRedisHandOver(expired, next.getInventoryReservationId());
+
+        assertFalse(activities.confirmInventory(paymentOf(first)).isSuccess());
+
+        assertEquals("RESERVED", redisStatus(expired));
+        assertStock(AUCTION_PRODUCT, 0, 1);
+
+        assertTrue(activities.confirmInventory(paymentOf(next)).isSuccess());
+
+        assertEquals("EXPIRED", reservationRepository.findById(expired).orElseThrow().getStatus());
+        assertEquals("CANCELLED", redisStatus(expired));
+        assertEquals("CONFIRMED", redisStatus(next.getInventoryReservationId()));
+        assertStock(AUCTION_PRODUCT, 0, 0);
+    }
+
+    @Test
     void auctionSuccessionStillWorksAfterCleanupReleasedTheExpiredHold() {
         AuctionSettlement first = closeAuctionWithTwoBidders();
         releaseLikeCleanupJob(first.getInventoryReservationId());

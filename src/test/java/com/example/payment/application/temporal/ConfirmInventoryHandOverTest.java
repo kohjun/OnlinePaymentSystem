@@ -22,6 +22,8 @@ import com.example.payment.infrastructure.util.ResourceReservationUnreachableExc
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -30,6 +32,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -110,6 +113,18 @@ class ConfirmInventoryHandOverTest {
         assertTrue(activities.confirmInventory(command).isSuccess());
 
         verifyNoInteractions(syncIssues);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EXPIRED", "CANCELLED"})
+    void reservationThatAlreadyGaveUpItsStockIsNotConfirmed(String status) {
+        InventoryReservationRecord expired = reservation("AUCTION_WINNER");
+        expired.setStatus(status);
+
+        assertFalse(activities.confirmInventory(command).isSuccess());
+
+        assertEquals(status, expired.getStatus());
+        verifyNoInteractions(redis, inventories, syncIssues, issueService);
     }
 
     private InventoryReservationRecord reservation(String origin) {
