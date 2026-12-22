@@ -62,19 +62,8 @@ public class InventoryHoldService {
             inventory.setReservedQuantity(inventory.getReservedQuantity() + quantity);
             inventoryRepository.saveAndFlush(inventory);
 
-            return reservationRepository.saveAndFlush(InventoryReservationRecord.builder()
-                    .reservationId(reservationId)
-                    .productId(productId)
-                    .customerId(customerId)
-                    .quantity(quantity)
-                    .status("RESERVED")
-                    .authorizationState("NOT_STARTED")
-                    .origin(origin)
-                    .sourceType(sourceType)
-                    .sourceId(sourceId)
-                    .expiresAt(expiresAt)
-                    .createdAt(LocalDateTime.now())
-                    .build());
+            return reservationRepository.saveAndFlush(newReservation(reservationId, productId, customerId,
+                    quantity, expiresAt, origin, sourceType, sourceId));
         } catch (RuntimeException failure) {
             inventorySyncIssueService.record(reservationId, productId, quantity,
                     "HOLD_DB_APPLY_REQUIRED", failure);
@@ -146,20 +135,84 @@ public class InventoryHoldService {
 
     @Transactional
     public boolean releaseForOfferExpiry(String reservationId) {
-        if (reservationId == null || reservationId.isBlank()) {
+        InventoryReservationRecord reservation = lockExpirableOffer(reservationId);
+        if (reservation == null) {
             return false;
+        }
+        return !"RESERVED".equals(reservation.getStatus()) || releaseLocked(reservation, "EXPIRED");
+    }
+
+    /**
+     * 기한이 지난 제안의 선점을 같은 수량 그대로 다음 순위 고객에게 넘긴다.
+     *
+     * 풀었다가 다시 잡으면 Redis 재고는 커밋 뒤에야 돌아오므로 같은 트랜잭션의 hold가 품절로 본다.
+     * 그래서 DB와 Redis 수량은 그대로 두고 선점의 주인만 바꾼다.
+     */
+    @Transactional
+    public OfferHandover handOverExpiredOffer(String expiredReservationId, String reservationId,
+                                              String customerId, LocalDateTime expiresAt, String sourceId) {
+        InventoryReservationRecord expired = lockExpirableOffer(expiredReservationId);
+        if (expired == null) {
+            return OfferHandover.BLOCKED;
+        }
+        if (!"RESERVED".equals(expired.getStatus())) {
+            return holdReleasedOffer(expired, reservationId, customerId, expiresAt, sourceId);
+        }
+
+        expired.setStatus("EXPIRED");
+        reservationRepository.saveAndFlush(expired);
+        reservationRepository.saveAndFlush(newReservation(reservationId, expired.getProductId(), customerId,
+                expired.getQuantity(), expiresAt, expired.getOrigin(), expired.getSourceType(), sourceId));
+        closeUnusedReservationAfterHandover(expiredReservationId, reservationId);
+        resourceReservationService.openHandover(inventoryKey(expired.getProductId()), expired.getQuantity(),
+                Duration.between(LocalDateTime.now(), expiresAt), expiredReservationId, reservationId);
+        return OfferHandover.HANDED_OVER;
+    }
+
+    /**
+     * 당첨자가 결제창을 닫는 등으로 기한 전에 이미 풀린 선점은 재고를 새로 잡는다.
+     * 그 사이 다른 곳에 팔렸으면 예외 대신 결과로 알려, 호출자가 만료를 커밋할 수 있게 한다.
+     */
+    private OfferHandover holdReleasedOffer(InventoryReservationRecord released, String reservationId,
+                                            String customerId, LocalDateTime expiresAt, String sourceId) {
+        String productId = released.getProductId();
+        int quantity = released.getQuantity();
+        try {
+            // DB 반환은 이미 커밋됐다. Redis 반환이 늦어지는 중이면 품절로 보이므로 먼저 마친다(멱등).
+            resourceReservationService.releaseResource(inventoryKey(productId), quantity, released.getReservationId());
+        } catch (RuntimeException failure) {
+            log.warn("Redis release still pending before offer handover: reservationId={}",
+                    released.getReservationId());
+        }
+        // hold가 Redis를 잡은 뒤 DB에서 실패하면 롤백으로만 되돌릴 수 있으므로 DB 재고를 먼저 잠그고 본다.
+        Inventory inventory = inventoryRepository.findByIdForUpdate(productId).orElseThrow();
+        if (inventory.getAvailableQuantity() < quantity) {
+            return OfferHandover.SOLD_OUT;
+        }
+        try {
+            // 같은 클래스 안의 호출이라 예외를 잡아도 트랜잭션이 롤백 전용으로 표시되지 않는다.
+            hold(reservationId, productId, customerId, quantity, expiresAt,
+                    released.getOrigin(), released.getSourceType(), sourceId);
+            return OfferHandover.HANDED_OVER;
+        } catch (InsufficientInventoryException soldElsewhere) {
+            return OfferHandover.SOLD_OUT;
+        }
+    }
+
+    private InventoryReservationRecord lockExpirableOffer(String reservationId) {
+        if (reservationId == null || reservationId.isBlank()) {
+            return null;
         }
         InventoryReservationRecord reservation = reservationRepository.findByIdForUpdate(reservationId).orElse(null);
-        if (reservation == null || "CONFIRMED".equals(reservation.getStatus())) {
-            return false;
+        if (reservation == null) {
+            return null;
         }
-        if (!"RESERVED".equals(reservation.getStatus())) {
-            return "EXPIRED".equals(reservation.getStatus()) || "CANCELLED".equals(reservation.getStatus());
-        }
-        if (!releasePolicy.mayRelease(reservation)) {
-            return false;
-        }
-        return releaseLocked(reservation, "EXPIRED");
+        boolean expirable = switch (reservation.getStatus()) {
+            case "RESERVED" -> releasePolicy.mayRelease(reservation);
+            case "EXPIRED", "CANCELLED" -> true;
+            default -> false;
+        };
+        return expirable ? reservation : null;
     }
 
     @Transactional
@@ -213,6 +266,24 @@ public class InventoryHoldService {
         return true;
     }
 
+    private InventoryReservationRecord newReservation(String reservationId, String productId, String customerId,
+                                                      int quantity, LocalDateTime expiresAt, String origin,
+                                                      String sourceType, String sourceId) {
+        return InventoryReservationRecord.builder()
+                .reservationId(reservationId)
+                .productId(productId)
+                .customerId(customerId)
+                .quantity(quantity)
+                .status("RESERVED")
+                .authorizationState("NOT_STARTED")
+                .origin(origin)
+                .sourceType(sourceType)
+                .sourceId(sourceId)
+                .expiresAt(expiresAt)
+                .createdAt(LocalDateTime.now())
+                .build();
+    }
+
     private void validateExisting(InventoryReservationRecord reservation, String productId,
                                   String customerId, int quantity) {
         if (!productId.equals(reservation.getProductId())
@@ -244,8 +315,38 @@ public class InventoryHoldService {
         });
     }
 
+    private void closeUnusedReservationAfterHandover(String expiredReservationId, String reservationId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_UNKNOWN) {
+                    return;
+                }
+                String unused = status == STATUS_COMMITTED ? expiredReservationId : reservationId;
+                try {
+                    resourceReservationService.closeHandover(unused);
+                } catch (RuntimeException failure) {
+                    // 수량과 무관한 기록이라 남아 있어도 재고는 맞는다.
+                    log.warn("Unused Redis reservation left open after handover: reservationId={}", unused, failure);
+                }
+            }
+        });
+    }
+
     private String inventoryKey(String productId) {
         return "inventory:" + productId;
+    }
+
+    public enum OfferHandover {
+        /** 다음 순위 고객이 재고를 선점했다. */
+        HANDED_OVER,
+        /** 기한 전에 풀린 재고가 다른 곳에 팔려 넘길 수량이 없다. 만료는 그대로 진행한다. */
+        SOLD_OUT,
+        /** 결제가 진행 중이거나 끝나 제안을 만료시킬 수 없다. */
+        BLOCKED
     }
 
     public static class InsufficientInventoryException extends RuntimeException {

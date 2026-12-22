@@ -324,20 +324,49 @@ public class AuctionService {
 
     @Transactional
     public boolean expireWinnerOffer(String settlementId, LocalDateTime now) {
+        // 정산은 이벤트 락을 얻은 뒤에 처음 읽는다. 먼저 읽어 두면 영속성 컨텍스트의 옛 상태가 돌아와
+        // 다른 인스턴스가 방금 끝낸 만료를 한 번 더 처리한다.
+        String saleEventId = auctionSettlementRepository.findSaleEventId(settlementId).orElse(null);
+        if (saleEventId == null) {
+            return false;
+        }
+        SaleEvent event = requireAuctionEventForUpdate(saleEventId);
         AuctionSettlement expired = auctionSettlementRepository.findById(settlementId).orElse(null);
         if (expired == null || expired.getStatus() != AuctionSettlementStatus.AWAITING_PAYMENT
                 || expired.getCheckoutExpiresAt() == null || expired.getCheckoutExpiresAt().isAfter(now)) {
             return false;
         }
 
-        SaleEvent event = requireAuctionEventForUpdate(expired.getSaleEventId());
-        expired = auctionSettlementRepository.findById(settlementId).orElse(null);
-        if (expired == null || expired.getStatus() != AuctionSettlementStatus.AWAITING_PAYMENT
-                || expired.getCheckoutExpiresAt() == null || expired.getCheckoutExpiresAt().isAfter(now)) {
-            return false;
-        }
-        if (!inventoryHoldService.releaseForOfferExpiry(expired.getInventoryReservationId())) {
-            return false;
+        List<AuctionSettlement> priorOffers = auctionSettlementRepository
+                .findBySaleEventIdOrderByOfferSequenceAsc(event.getSaleEventId());
+        AuctionBid successor = findSuccessor(event, priorOffers);
+        boolean offered = false;
+        if (successor == null) {
+            if (!inventoryHoldService.releaseForOfferExpiry(expired.getInventoryReservationId())) {
+                return false;
+            }
+        } else {
+            String nextSettlementId = newSettlementId();
+            LocalDateTime nextExpiresAt = now.plusMinutes(winnerCheckoutTtlMinutes);
+            InventoryHoldService.OfferHandover handover = inventoryHoldService.handOverExpiredOffer(
+                    expired.getInventoryReservationId(),
+                    reservationId(nextSettlementId),
+                    successor.getCustomerId(),
+                    nextExpiresAt,
+                    nextSettlementId
+            );
+            if (handover == InventoryHoldService.OfferHandover.BLOCKED) {
+                return false;
+            }
+            if (handover == InventoryHoldService.OfferHandover.HANDED_OVER) {
+                int nextSequence = priorOffers.stream()
+                        .map(AuctionSettlement::getOfferSequence)
+                        .filter(sequence -> sequence != null)
+                        .max(Integer::compareTo)
+                        .orElse(0) + 1;
+                recordWinnerOffer(event, successor, nextSettlementId, nextSequence, now, nextExpiresAt);
+                offered = true;
+            }
         }
 
         expired.setStatus(AuctionSettlementStatus.EXPIRED);
@@ -356,15 +385,25 @@ public class AuctionService {
             auctionBidRepository.save(bid);
         });
 
-        List<AuctionSettlement> priorOffers = auctionSettlementRepository
-                .findBySaleEventIdOrderByOfferSequenceAsc(event.getSaleEventId());
+        AuctionStatusResponse snapshot = status(event.getSaleEventId());
+        boolean hasSuccessor = offered;
+        AfterCommitExecutor.run(() -> {
+            marketplaceRealtimeService.publishAuction(event.getSaleEventId(), "winner-offer-expired", snapshot);
+            if (hasSuccessor) {
+                marketplaceRealtimeService.publishAuction(event.getSaleEventId(), "winner-offered", snapshot);
+            }
+        });
+        return true;
+    }
+
+    private AuctionBid findSuccessor(SaleEvent event, List<AuctionSettlement> priorOffers) {
         Set<String> offeredCustomers = new HashSet<>();
         Set<String> offeredBids = new HashSet<>();
         for (AuctionSettlement offer : priorOffers) {
             offeredCustomers.add(offer.getCustomerId());
             offeredBids.add(offer.getWinningBidId());
         }
-        AuctionBid successor = auctionBidRepository
+        return auctionBidRepository
                 .findBySaleEventIdOrderByBidAmountDescCreatedAtAsc(event.getSaleEventId())
                 .stream()
                 .filter(bid -> !offeredCustomers.contains(bid.getCustomerId()))
@@ -373,25 +412,6 @@ public class AuctionService {
                         || bid.getBidAmount().compareTo(event.getReservePrice()) >= 0)
                 .findFirst()
                 .orElse(null);
-
-        if (successor != null) {
-            int nextSequence = priorOffers.stream()
-                    .map(AuctionSettlement::getOfferSequence)
-                    .filter(sequence -> sequence != null)
-                    .max(Integer::compareTo)
-                    .orElse(0) + 1;
-            createWinnerOffer(event, successor, nextSequence, now);
-        }
-
-        AuctionStatusResponse snapshot = status(event.getSaleEventId());
-        boolean hasSuccessor = successor != null;
-        AfterCommitExecutor.run(() -> {
-            marketplaceRealtimeService.publishAuction(event.getSaleEventId(), "winner-offer-expired", snapshot);
-            if (hasSuccessor) {
-                marketplaceRealtimeService.publishAuction(event.getSaleEventId(), "winner-offered", snapshot);
-            }
-        });
-        return true;
     }
 
     private AuctionStatusResponse closeInternal(String eventId, boolean allowNoBidClose) {
@@ -448,11 +468,10 @@ public class AuctionService {
 
     private AuctionSettlement createWinnerOffer(SaleEvent event, AuctionBid bid,
                                                  int offerSequence, LocalDateTime now) {
-        String settlementId = "AUCTSET-" + shortId();
-        String reservationId = "WINRES-AUCT-" + settlementId;
+        String settlementId = newSettlementId();
         LocalDateTime expiresAt = now.plusMinutes(winnerCheckoutTtlMinutes);
         inventoryHoldService.hold(
-                reservationId,
+                reservationId(settlementId),
                 event.getProductId(),
                 bid.getCustomerId(),
                 1,
@@ -461,6 +480,11 @@ public class AuctionService {
                 "AUCTION_SETTLEMENT",
                 settlementId
         );
+        return recordWinnerOffer(event, bid, settlementId, offerSequence, now, expiresAt);
+    }
+
+    private AuctionSettlement recordWinnerOffer(SaleEvent event, AuctionBid bid, String settlementId,
+                                                int offerSequence, LocalDateTime now, LocalDateTime expiresAt) {
         bid.setStatus(AuctionBidStatus.WINNING);
         auctionBidRepository.save(bid);
         AuctionSettlement settlement = auctionSettlementRepository.save(AuctionSettlement.builder()
@@ -472,7 +496,7 @@ public class AuctionService {
                 .amount(bid.getBidAmount())
                 .status(AuctionSettlementStatus.AWAITING_PAYMENT)
                 .offerSequence(offerSequence)
-                .inventoryReservationId(reservationId)
+                .inventoryReservationId(reservationId(settlementId))
                 .createdAt(now)
                 .checkoutExpiresAt(expiresAt)
                 .build());
@@ -487,6 +511,14 @@ public class AuctionService {
                 "auction:" + event.getSaleEventId() + ":offer:" + offerSequence + ":" + bid.getCustomerId()
         );
         return settlement;
+    }
+
+    private String newSettlementId() {
+        return "AUCTSET-" + shortId();
+    }
+
+    private String reservationId(String settlementId) {
+        return "WINRES-AUCT-" + settlementId;
     }
 
     private SaleEvent requireAuctionEvent(String eventId) {

@@ -3,6 +3,8 @@ package com.example.payment.domain.repository;
 import com.example.payment.domain.model.marketplace.RaffleCheckoutStatus;
 import com.example.payment.domain.model.marketplace.RaffleWinner;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -11,6 +13,9 @@ import java.time.LocalDateTime;
 
 @Repository
 public interface RaffleWinnerRepository extends JpaRepository<RaffleWinner, String> {
+    @Query("select w.saleEventId from RaffleWinner w where w.winnerId = :id")
+    Optional<String> findSaleEventId(@Param("id") String id);
+
     List<RaffleWinner> findBySaleEventIdOrderByCreatedAtAsc(String saleEventId);
 
     Optional<RaffleWinner> findBySaleEventIdAndCustomerId(String saleEventId, String customerId);

@@ -42,6 +42,24 @@ public class ResourceReservationService {
             redis.call('HSET', KEYS[1], 'available', restored)
             return tostring(restored - available)
             """, String.class);
+    // 재고 수량은 건드리지 않고 새 예약만 RESERVED로 만든다. Redis가 초기화되어 이전 예약 기록이
+    // 없어도 수량은 DB 기준으로 다시 채워지므로 넘길 수 있다.
+    private static final DefaultRedisScript<String> OPEN_HANDOVER_SCRIPT = new DefaultRedisScript<>("""
+            local from_status = redis.call('HGET', 'inventory:reservation:' .. ARGV[1], 'status')
+            if from_status and from_status ~= 'RESERVED' then
+              return from_status
+            end
+            redis.call('HSET', 'inventory:reservation:' .. ARGV[2],
+              'product_id', KEYS[1], 'quantity', ARGV[3], 'status', 'RESERVED',
+              'created_at', ARGV[5], 'expires_at_ms', tonumber(ARGV[5]) + tonumber(ARGV[4]) * 1000)
+            return 'OK'
+            """, String.class);
+    private static final DefaultRedisScript<String> CLOSE_HANDOVER_SCRIPT = new DefaultRedisScript<>("""
+            if redis.call('HGET', KEYS[1], 'status') == 'RESERVED' then
+              redis.call('HSET', KEYS[1], 'status', 'CANCELLED')
+            end
+            return 'OK'
+            """, String.class);
     private static final TypeReference<Map<String, Object>> SCRIPT_RESULT_TYPE = new TypeReference<>() {};
 
     /**
@@ -189,6 +207,49 @@ public class ResourceReservationService {
             }
             throw new ResourceReservationInfrastructureException("Redis reservation confirmation failed: " + resourceKey, e);
         }
+    }
+
+    /**
+     * 이미 잡아 둔 수량을 새 예약 ID로도 쓸 수 있게 한다. available과 reserved는 바꾸지 않는다.
+     *
+     * 두 예약이 같은 수량을 가리키므로, DB 결과가 정해지면 쓰지 않는 쪽을
+     * {@link #closeHandover}로 닫는다. 닫지 못해도 수량은 어긋나지 않는다.
+     */
+    public void openHandover(String resourceKey, int quantity, Duration ttl,
+                             String fromReservationId, String toReservationId) {
+        String result;
+        try {
+            result = redisTemplate.execute(
+                    OPEN_HANDOVER_SCRIPT,
+                    SCRIPT_SERIALIZER,
+                    SCRIPT_SERIALIZER,
+                    List.of(resourceKey),
+                    fromReservationId,
+                    toReservationId,
+                    String.valueOf(quantity),
+                    String.valueOf(ttl.getSeconds()),
+                    String.valueOf(System.currentTimeMillis())
+            );
+        } catch (Exception failure) {
+            throw new ResourceReservationInfrastructureException(
+                    "Redis reservation handover failed: " + resourceKey, failure);
+        }
+        if (!"OK".equals(result)) {
+            throw new ResourceReservationInfrastructureException("Redis reservation handover rejected: key="
+                    + resourceKey + ", reservationId=" + fromReservationId + ", status=" + result);
+        }
+    }
+
+    /**
+     * 넘기고 남은 예약 기록을 수량 변화 없이 닫는다.
+     */
+    public void closeHandover(String reservationId) {
+        redisTemplate.execute(
+                CLOSE_HANDOVER_SCRIPT,
+                SCRIPT_SERIALIZER,
+                SCRIPT_SERIALIZER,
+                List.of("inventory:reservation:" + reservationId)
+        );
     }
 
     public boolean restoreConfirmedResource(String resourceKey, int quantity, String operationKey) {
