@@ -8,6 +8,7 @@ import com.example.payment.infrastructure.util.ResourceReservationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -16,6 +17,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 @RequiredArgsConstructor
@@ -32,7 +34,7 @@ public class InventoryHoldService {
     private final com.example.payment.domain.repository.InventorySyncIssueRepository syncIssues;
     private final ReservationAuthorizationFence authorizationFence;
 
-    @Transactional
+    @Transactional(noRollbackFor = InsufficientInventoryException.class)
     public InventoryReservationRecord hold(String reservationId, String productId, String customerId,
                                            int quantity, LocalDateTime expiresAt, String origin,
                                            String sourceType, String sourceId) {
@@ -42,8 +44,11 @@ public class InventoryHoldService {
     /**
      * 지정 좌석은 재고 수량과 같은 행에 묶는다. Redis 좌석 선점은 결제가 끝나면 사라지므로,
      * 판매된 좌석을 막는 것은 이 행과 활성 좌석 유일 인덱스다.
+     *
+     * 재고 부족은 DB를 바꾸기 전에 판정하므로 호출자의 트랜잭션을 롤백시키지 않는다. 롤백 전용으로 표시하면
+     * 경매 마감처럼 품절을 정상 결과로 저장하는 호출자가 커밋하지 못한다.
      */
-    @Transactional
+    @Transactional(noRollbackFor = InsufficientInventoryException.class)
     public InventoryReservationRecord hold(String reservationId, String productId, String customerId,
                                            int quantity, LocalDateTime expiresAt, String origin,
                                            String sourceType, String sourceId, String seatId) {
@@ -68,19 +73,21 @@ public class InventoryHoldService {
         if (!reserved) {
             throw new InsufficientInventoryException(productId, quantity);
         }
-        releaseRedisOnRollback(reservationId, productId, quantity);
+        // 아래에서 실패하면 DB는 그대로이고 Redis 수량은 이 콜백이 되돌린다. 되돌리지 못한 경우만 동기화 작업으로 남긴다.
+        AtomicBoolean held = new AtomicBoolean();
+        releaseRedisUnlessHeld(reservationId, productId, quantity, held);
+
+        Inventory inventory = inventoryRepository.findByIdForUpdate(productId)
+                .orElseThrow(() -> new IllegalStateException("Inventory not found: " + productId));
+        if (inventory.getAvailableQuantity() < quantity) {
+            throw new InsufficientInventoryException(productId, quantity);
+        }
+        inventory.setAvailableQuantity(inventory.getAvailableQuantity() - quantity);
+        inventory.setReservedQuantity(inventory.getReservedQuantity() + quantity);
+        inventoryRepository.saveAndFlush(inventory);
 
         try {
-            Inventory inventory = inventoryRepository.findByIdForUpdate(productId)
-                    .orElseThrow(() -> new IllegalStateException("Inventory not found: " + productId));
-            if (inventory.getAvailableQuantity() < quantity) {
-                throw new InsufficientInventoryException(productId, quantity);
-            }
-            inventory.setAvailableQuantity(inventory.getAvailableQuantity() - quantity);
-            inventory.setReservedQuantity(inventory.getReservedQuantity() + quantity);
-            inventoryRepository.saveAndFlush(inventory);
-
-            return reservationRepository.saveAndFlush(InventoryReservationRecord.builder()
+            InventoryReservationRecord reservation = reservationRepository.saveAndFlush(InventoryReservationRecord.builder()
                     .reservationId(reservationId)
                     .productId(productId)
                     .customerId(customerId)
@@ -94,13 +101,12 @@ public class InventoryHoldService {
                     .expiresAt(expiresAt)
                     .createdAt(LocalDateTime.now())
                     .build());
-        } catch (RuntimeException failure) {
+            held.set(true);
+            return reservation;
+        } catch (DataIntegrityViolationException failure) {
             if (isActiveSeatConflict(failure)) {
-                // 재고 불일치가 아니라 정상적인 경합이다. Redis 수량은 롤백 콜백이 되돌린다.
                 throw new SeatAlreadyReservedException(seatId, failure);
             }
-            inventorySyncIssueService.record(reservationId, productId, quantity,
-                    "HOLD_DB_APPLY_REQUIRED", failure);
             throw failure;
         }
     }
@@ -245,25 +251,25 @@ public class InventoryHoldService {
         }
     }
 
-    private boolean isActiveSeatConflict(RuntimeException failure) {
+    private boolean isActiveSeatConflict(DataIntegrityViolationException failure) {
         return failure.getCause() instanceof ConstraintViolationException violation
                 && ACTIVE_SEAT_INDEX.equalsIgnoreCase(violation.getConstraintName());
     }
 
-    private void releaseRedisOnRollback(String reservationId, String productId, int quantity) {
+    private void releaseRedisUnlessHeld(String reservationId, String productId, int quantity, AtomicBoolean held) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             return;
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCompletion(int status) {
-                if (status != STATUS_ROLLED_BACK) {
+                if (held.get() && status != STATUS_ROLLED_BACK) {
                     return;
                 }
                 try {
                     resourceReservationService.releaseResource(inventoryKey(productId), quantity, reservationId);
                 } catch (RuntimeException failure) {
-                    log.error("Failed to release Redis hold after transaction rollback: reservationId={}",
+                    log.error("Failed to release Redis hold after a failed reservation: reservationId={}",
                             reservationId, failure);
                     inventorySyncIssueService.record(reservationId, productId, quantity,
                             "ROLLBACK_RELEASE_REQUIRED", failure);

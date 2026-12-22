@@ -12,6 +12,7 @@ import com.example.payment.domain.model.marketplace.SaleEventStatus;
 import com.example.payment.domain.model.marketplace.SaleType;
 import com.example.payment.domain.repository.AuctionBidRepository;
 import com.example.payment.domain.repository.AuctionSettlementRepository;
+import com.example.payment.domain.repository.InventoryRepository;
 import com.example.payment.domain.repository.MarketplaceListingRepository;
 import com.example.payment.domain.repository.SaleEventRepository;
 import com.example.payment.infrastructure.util.AfterCommitExecutor;
@@ -48,6 +49,7 @@ public class AuctionService {
     private final AuctionBidRepository auctionBidRepository;
     private final AuctionSettlementRepository auctionSettlementRepository;
     private final InventoryHoldService inventoryHoldService;
+    private final InventoryRepository inventoryRepository;
     private final CommercePolicyService commercePolicyService;
     private final MarketplaceRealtimeService marketplaceRealtimeService;
     private final RedisTemplate<String, Object> redisTemplate;
@@ -429,6 +431,12 @@ public class AuctionService {
             try {
                 createWinnerOffer(event, highest, 1, LocalDateTime.now(ZoneOffset.UTC));
             } catch (InventoryHoldService.InsufficientInventoryException unavailable) {
+                // 마감은 되돌릴 수 없다. DB에 재고가 남았으면 Redis가 아직 맞춰지지 않은 것이므로 열어 두고 다시 시도한다.
+                if (inventoryRepository.findById(event.getProductId())
+                        .filter(inventory -> inventory.getAvailableQuantity() > 0).isPresent()) {
+                    throw new MarketplaceCheckoutException(HttpStatus.CONFLICT, "INVENTORY_SYNC_PENDING",
+                            "재고 상태를 맞추는 중이라 경매를 마감하지 않았습니다. 잠시 뒤 다시 시도해 주세요.");
+                }
                 highest.setStatus(AuctionBidStatus.CANCELLED);
                 auctionBidRepository.save(highest);
                 event.setStatus(SaleEventStatus.ENDED);
