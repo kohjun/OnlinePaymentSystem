@@ -175,6 +175,9 @@ CORS_ALLOWED_ORIGINS=https://app.example.com,https://admin.example.com
 PAYOUT_TRANSFER_PROVIDER=TOSS_PAYOUTS
 PAYOUT_TRANSFER_ADAPTER_ENABLED=true
 PAYOUT_TOSS_SECRET_KEY=live_...
+PAYOUT_TOSS_SECURITY_KEY=64-hex-security-key-issued-by-toss
+PAYOUT_TOSS_MODE=live
+PAYOUT_ACCOUNT_ENCRYPTION_KEY=another-64-hex-key
 MEDIA_STORAGE_PROVIDER=S3
 MEDIA_S3_BUCKET=everysale-private-media
 MEDIA_S3_REGION=ap-northeast-2
@@ -596,8 +599,8 @@ Not yet instrumented: Redis command spans. Inventory Lua scripts appear inside t
 - `app.inventory.reconciliation.enabled=true` enables scheduled mismatch detection between Redis and Postgres.
 - `app.outbox.enabled=true` enables scheduled outbox publishing to Kafka.
 - Production enables Redis Pub/Sub broadcast for marketplace SSE so auction and raffle updates cross application instances.
-- Local payout transfer uses `LEDGER_ONLY` for workflow testing, which only writes the ledger and never moves money. Set `PAYOUT_TRANSFER_PROVIDER=TOSS_PAYOUTS` with `PAYOUT_TRANSFER_ADAPTER_ENABLED=true` and `PAYOUT_TOSS_SECRET_KEY` to activate the real transfer adapter; the two gateway beans are mutually exclusive by property value. Production readiness blocks while the stub is still active, and also blocks `TOSS_PAYOUTS` until the adapter declares that it matches the provider's published contract — it currently does not; see [payout provider contract check](docs/payout-provider-contract.md).
-- The payout adapter classifies provider responses the same way the payment gateway does: `4xx` is a terminal `FAILED`, while `5xx`, `408`, `429`, and network timeouts are `UNKNOWN`. `UNKNOWN` never triggers a second transfer — the coordinator resolves it through a provider status lookup using the original idempotency key (`seller-payout:{payoutId}`). Misclassifying an indeterminate result as failed is what would send the money twice.
+- Local payout transfer uses `LEDGER_ONLY` for workflow testing, which only writes the ledger and never moves money. Set `PAYOUT_TRANSFER_PROVIDER=TOSS_PAYOUTS` with `PAYOUT_TRANSFER_ADAPTER_ENABLED=true`, `PAYOUT_TOSS_SECRET_KEY` and `PAYOUT_TOSS_SECURITY_KEY` to activate the real transfer adapter; the two gateway beans are mutually exclusive by property value. Production readiness blocks while the stub is still active, and also blocks `TOSS_PAYOUTS` until the contract evidence is complete and the adapter declares it verified — it currently does not; see [payout provider contract check](docs/payout-provider-contract.md).
+- The payout adapter treats only Toss's explicit validation rejections as a terminal `FAILED`; every other error and network timeouts are `UNKNOWN`. `UNKNOWN` never triggers a second transfer — the coordinator resolves it through a provider status lookup using the original idempotency key (`seller-payout:{payoutId}`). An operator can resend a `FAILED` transfer from the admin queue, under a new key and only after the provider confirms that the old one moved no money. Misclassifying an indeterminate result as failed is what would send the money twice.
 - Payout transfers use a dedicated HTTP client with a longer read timeout than the shared one, because a timeout on a bank transfer means "result unknown" rather than "failed".
 - Production also requires the seller payout reconciliation worker. Stale `PROCESSING` or `UNKNOWN` transfers are resolved through provider status lookup with the original idempotency key; they are never submitted as a second transfer.
 - The first commercial deployment uses `SINGLE_TENANT` mode. `EVERYSALE_TENANT_ID` pins anonymous storefront traffic and authenticated JWT tenant claims to one marketplace; spoofed tenant headers are rejected. `MULTI_TENANT_RLS` remains blocked until database row-level security is explicitly implemented and enabled.

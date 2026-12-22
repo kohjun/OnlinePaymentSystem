@@ -73,6 +73,9 @@ DEFAULT_PARTNER_ID=...
 PAYOUT_TRANSFER_PROVIDER=TOSS_PAYOUTS
 PAYOUT_TRANSFER_ADAPTER_ENABLED=true
 PAYOUT_TOSS_SECRET_KEY=live_...
+PAYOUT_TOSS_SECURITY_KEY=64-hex-security-key-issued-by-toss
+PAYOUT_TOSS_MODE=live
+PAYOUT_ACCOUNT_ENCRYPTION_KEY=another-64-hex-key
 MEDIA_STORAGE_PROVIDER=S3
 MEDIA_S3_BUCKET=everysale-private-media
 MEDIA_S3_REGION=ap-northeast-2
@@ -86,7 +89,7 @@ MEDIA_CLAMAV_PORT=3310
 
 The browser uses OIDC Authorization Code with PKCE. Register the exact `https://your-market-domain/app/` redirect URI for `OIDC_CLIENT_ID`, allow that origin on the IdP token endpoint, and issue access tokens containing the configured audience and EverySale identity claims.
 
-Payout transfer variables activate the real seller payout adapter. While `PAYOUT_TRANSFER_PROVIDER` is unset or `LEDGER_ONLY`, the stub only writes the ledger and never moves money, and production readiness blocks.
+Payout transfer variables activate the real seller payout adapter. While `PAYOUT_TRANSFER_PROVIDER` is unset or `LEDGER_ONLY`, the stub only writes the ledger and never moves money, and production readiness blocks. With `TOSS_PAYOUTS`, readiness also requires a live payout secret key, the 64-hex Toss security key and `PAYOUT_TOSS_MODE=live`, because a test key can report a payout as completed without moving money. `PAYOUT_ACCOUNT_ENCRYPTION_KEY` encrypts stored seller account numbers and must differ from the Toss security key. Add newly announced holidays to `PAYOUT_EXTRA_HOLIDAYS`.
 
 Marketplace media variables activate private S3-compatible object storage for product images and authenticity evidence. Production startup validates bucket and ClamAV connectivity, blocks local-disk storage, and rejects uploads when malware scanning cannot return a clean result. Leave static media credentials empty when the deployment platform provides workload identity. `AWS_KMS` encryption additionally requires `MEDIA_S3_KMS_KEY_ID`.
 
