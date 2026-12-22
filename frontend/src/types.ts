@@ -254,6 +254,10 @@ export interface SandboxStatus {
   jweMode?: string;
 }
 
+export interface PaymentConfig {
+  virtualAccountEnabled?: boolean;
+}
+
 export interface TossIntent {
   intentId: string;
   orderId: string;

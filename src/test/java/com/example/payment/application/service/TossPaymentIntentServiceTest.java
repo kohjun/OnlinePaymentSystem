@@ -27,6 +27,9 @@ import com.example.payment.presentation.dto.response.TossPaymentIntentResponse;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.HttpStatus;
@@ -49,6 +52,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.doThrow;
 
@@ -525,6 +529,118 @@ class TossPaymentIntentServiceTest {
         verify(completeReservationGateway, never()).processCompleteReservation(any());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "DIRECT, EVT-DROP, 150000",
+            "RAFFLE_WINNER, EVT-RAFFLE, 239000",
+            "AUCTION_WINNER, EVT-AUCTION, 9000000"
+    })
+    void disabledVirtualAccountIsRejectedBeforeAnyHoldForEveryMarketplaceCheckout(
+            MarketplaceCheckoutType checkoutType, String eventId, BigDecimal amount) {
+        stubDirectDrop();
+        stubWinnerCheckouts();
+        when(repository.findByIdempotencyKey("IDEMP-1")).thenReturn(Optional.empty());
+        when(repository.save(any(TossPaymentIntent.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        MarketplaceCheckoutRequest request = marketplaceRequest(amount);
+        request.getPaymentInfo().setPaymentMethod(" virtual_account ");
+        request.setSeatId(checkoutType == MarketplaceCheckoutType.DIRECT ? "EVT-DROP-SEAT-0001" : null);
+
+        MarketplaceCheckoutException rejected = assertThrows(MarketplaceCheckoutException.class,
+                () -> service.createMarketplaceIntent(eventId, checkoutType, actor(), request));
+
+        assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatus());
+        assertEquals("VIRTUAL_ACCOUNT_DISABLED", rejected.getCode());
+        verifyNoInteractions(inventoryHoldService);
+        verify(ticketingService, never()).validateAndExtendCheckoutHold(any(), any(), any(), any(), any());
+        verify(repository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "DIRECT, EVT-DROP, 150000",
+            "RAFFLE_WINNER, EVT-RAFFLE, 239000",
+            "AUCTION_WINNER, EVT-AUCTION, 9000000"
+    })
+    void enabledVirtualAccountCreatesMarketplaceIntent(
+            MarketplaceCheckoutType checkoutType, String eventId, BigDecimal amount) {
+        tossProperties.setVirtualAccountEnabled(true);
+        stubDirectDrop();
+        stubWinnerCheckouts();
+        when(repository.findByIdempotencyKey("IDEMP-1")).thenReturn(Optional.empty());
+        when(repository.save(any(TossPaymentIntent.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        MarketplaceCheckoutRequest request = marketplaceRequest(amount);
+        request.getPaymentInfo().setPaymentMethod("VIRTUAL_ACCOUNT");
+
+        TossPaymentIntentResponse response = service.createMarketplaceIntent(eventId, checkoutType, actor(), request);
+
+        assertEquals("VIRTUAL_ACCOUNT", response.getPaymentMethod());
+        verify(inventoryHoldService).claim(any(), eq(response.getIntentId()), any(), eq("CUST-1"), eq(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"VIRTUAL_ACCOUNT", "virtual_account", " Virtual_Account "})
+    void disabledVirtualAccountIsRejectedForGenericIntent(String paymentMethod) {
+        when(repository.findByIdempotencyKey("IDEMP-GENERIC")).thenReturn(Optional.empty());
+        CompleteReservationRequest request = genericRequest("PROD-1");
+        request.getPaymentInfo().setPaymentMethod(paymentMethod);
+
+        MarketplaceCheckoutException rejected = assertThrows(MarketplaceCheckoutException.class,
+                () -> service.createIntent(request));
+
+        assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatus());
+        assertEquals("VIRTUAL_ACCOUNT_DISABLED", rejected.getCode());
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void enabledVirtualAccountCreatesGenericIntent() {
+        tossProperties.setVirtualAccountEnabled(true);
+        when(repository.findByIdempotencyKey("IDEMP-GENERIC")).thenReturn(Optional.empty());
+        when(repository.save(any(TossPaymentIntent.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        CompleteReservationRequest request = genericRequest("PROD-1");
+        request.getPaymentInfo().setPaymentMethod("VIRTUAL_ACCOUNT");
+
+        assertEquals("VIRTUAL_ACCOUNT", service.createIntent(request).getPaymentMethod());
+    }
+
+    @Test
+    void confirmDoesNotIssueAccountForReadyIntentCreatedBeforeVirtualAccountWasDisabled() {
+        TossPaymentIntent intent = baseIntent();
+        intent.setPaymentMethod("VIRTUAL_ACCOUNT");
+        when(repository.findById("TOSS-INTENT-1")).thenReturn(Optional.of(intent));
+
+        MarketplaceCheckoutException rejected = assertThrows(MarketplaceCheckoutException.class,
+                () -> service.confirm(baseConfirmRequest()));
+
+        assertEquals("VIRTUAL_ACCOUNT_DISABLED", rejected.getCode());
+        verify(stateWriter, never()).authenticate(any());
+        verify(completeReservationGateway, never()).processCompleteReservation(any());
+    }
+
+    @Test
+    void issuedVirtualAccountIsStillServedWhileDisabled() {
+        TossPaymentIntent intent = baseIntent();
+        intent.setPaymentMethod("VIRTUAL_ACCOUNT");
+        intent.setPaymentKey("paykey_1");
+        intent.setStatus("WAITING_FOR_DEPOSIT");
+        intent.setVirtualAccountNumber("419283710293");
+        when(repository.findById("TOSS-INTENT-1")).thenReturn(Optional.of(intent));
+
+        CompleteReservationResponse response = service.confirm(baseConfirmRequest());
+
+        assertEquals("WAITING_FOR_DEPOSIT", response.getStatus());
+        assertEquals("419283710293", response.getPayment().getVirtualAccountNumber());
+    }
+
+    private TossPaymentConfirmRequest baseConfirmRequest() {
+        return TossPaymentConfirmRequest.builder()
+                .intentId("TOSS-INTENT-1")
+                .paymentKey("paykey_1")
+                .orderId("ORD-TOSS-1")
+                .amount(new BigDecimal("10000.00"))
+                .build();
+    }
+
     private CompleteReservationRequest genericRequest(String productId) {
         return CompleteReservationRequest.builder()
                 .productId(productId)
@@ -571,6 +687,29 @@ class TossPaymentIntentServiceTest {
         when(inventoryRepository.findById("PROD-DROP")).thenReturn(Optional.of(inventory));
         when(inventoryRepository.findByIdForUpdate("PROD-DROP")).thenReturn(Optional.of(inventory));
         when(repository.sumActiveMarketplaceQuantity(eq("EVT-DROP"), eq("DIRECT"), any(), any())).thenReturn(0L);
+    }
+
+    private void stubWinnerCheckouts() {
+        when(saleEventRepository.findByIdForUpdate("EVT-RAFFLE")).thenReturn(Optional.of(raffleEvent()));
+        when(listingRepository.findById("LIST-RAFFLE")).thenReturn(Optional.of(raffleListing()));
+        when(raffleWinnerRepository.findBySaleEventIdAndCustomerId("EVT-RAFFLE", "CUST-1"))
+                .thenReturn(Optional.of(RaffleWinner.builder()
+                        .winnerId("RFWIN-1")
+                        .saleEventId("EVT-RAFFLE")
+                        .customerId("CUST-1")
+                        .checkoutStatus(RaffleCheckoutStatus.PENDING)
+                        .inventoryReservationId("WINRES-RAFFLE-1")
+                        .build()));
+        when(saleEventRepository.findByIdForUpdate("EVT-AUCTION")).thenReturn(Optional.of(auctionEvent()));
+        when(listingRepository.findById("LIST-AUCTION")).thenReturn(Optional.of(auctionListing()));
+        when(auctionSettlementRepository.findFirstBySaleEventIdAndCustomerIdAndStatusOrderByOfferSequenceDesc(
+                "EVT-AUCTION", "CUST-1", AuctionSettlementStatus.AWAITING_PAYMENT))
+                .thenReturn(Optional.of(AuctionSettlement.builder()
+                        .settlementId("SET-1")
+                        .amount(new BigDecimal("9000000"))
+                        .status(AuctionSettlementStatus.AWAITING_PAYMENT)
+                        .inventoryReservationId("WINRES-AUCTION-1")
+                        .build()));
     }
 
     private MarketplaceCheckoutRequest marketplaceRequest(BigDecimal amount) {

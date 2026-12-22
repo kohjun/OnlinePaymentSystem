@@ -6,15 +6,17 @@ import type { MarketplaceEvent, PaymentMethodChoice, QueueStatus, TicketSeatMap 
 interface Props {
   event: MarketplaceEvent;
   checkoutBusy: boolean;
+  virtualAccountEnabled?: boolean;
   checkout: (seatId: string, paymentMethod?: PaymentMethodChoice) => Promise<void>;
   notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
-export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
+export function TicketPanel({ event, checkoutBusy, virtualAccountEnabled = false, checkout, notify }: Props) {
   const [queue, setQueue] = useState<QueueStatus>();
   const [seatMap, setSeatMap] = useState<TicketSeatMap>();
   const [selectedSeatId, setSelectedSeatId] = useState<string>();
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodChoice>('CREDIT_CARD');
+  const [selectedMethod, setPaymentMethod] = useState<PaymentMethodChoice>('CREDIT_CARD');
+  const paymentMethod = !virtualAccountEnabled && selectedMethod === 'VIRTUAL_ACCOUNT' ? 'CREDIT_CARD' : selectedMethod;
   const [seatBusy, setSeatBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
 
@@ -134,7 +136,7 @@ export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
         ['BANK_TRANSFER', '계좌이체'],
         ['VIRTUAL_ACCOUNT', '가상계좌'],
         ['TOSS_PAY', '토스페이'],
-      ] as [PaymentMethodChoice, string][]).map(([method, label]) => (
+      ] as [PaymentMethodChoice, string][]).filter(([method]) => virtualAccountEnabled || method !== 'VIRTUAL_ACCOUNT').map(([method, label]) => (
         <button
           key={method}
           type="button"

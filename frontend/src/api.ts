@@ -14,6 +14,7 @@ import type {
   NotificationInbox,
   MarketplaceOrder,
   Page,
+  PaymentConfig,
   PaymentMethodChoice,
   RaffleStatus,
   QueueStatus,
@@ -447,6 +448,7 @@ export const api = {
   reportListing: (listingId: string, reason: string, details: string) => request('/api/c2c/reports', {
     method: 'POST', body: JSON.stringify({ targetType: 'LISTING', targetId: listingId, reason, details })
   }),
+  paymentConfig: () => request<PaymentConfig>('/api/payments/health'),
   createIntent: (
     eventId: string,
     checkoutType: 'DIRECT' | 'RAFFLE_WINNER' | 'AUCTION_WINNER',

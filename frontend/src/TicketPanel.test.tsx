@@ -128,4 +128,30 @@ describe('TicketPanel', () => {
     // 실패한 선점은 결제 버튼을 열어주지 않아야 한다.
     expect(screen.getByRole('button', { name: /선택 좌석 Toss 결제/ })).toBeDisabled();
   });
+
+  it('offers a virtual account only while the setting is on and drops it from the selection', async () => {
+    const held = { ...seat('A2', 2, 'HELD'), ownedByCurrentUser: true, holdExpiresAt: new Date(Date.now() + 600_000).toISOString() };
+    vi.mocked(api.joinQueue).mockResolvedValue({ status: 'ACTIVE', rank: 0 } as never);
+    vi.mocked(api.queueStatus).mockResolvedValue({ status: 'ACTIVE', rank: 0 } as never);
+    vi.mocked(api.ticketSeats).mockResolvedValue({ ...seatMap, seats: [held] } as never);
+    const checkout = vi.fn();
+    const notify = vi.fn();
+    const panel = (virtualAccountEnabled?: boolean) => <TicketPanel event={event} checkoutBusy={false}
+      virtualAccountEnabled={virtualAccountEnabled} checkout={checkout} notify={notify} />;
+
+    const view = render(panel());
+    expect(await screen.findByRole('button', { name: '계좌이체' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '가상계좌' })).not.toBeInTheDocument();
+
+    view.rerender(panel(true));
+    fireEvent.click(screen.getByRole('button', { name: '가상계좌' }));
+    fireEvent.click(screen.getByRole('button', { name: /선택 좌석 Toss 결제/ }));
+    expect(checkout).toHaveBeenLastCalledWith('A2', 'VIRTUAL_ACCOUNT');
+
+    view.rerender(panel(false));
+    expect(screen.queryByRole('button', { name: '가상계좌' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '신용·체크카드' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: /선택 좌석 Toss 결제/ }));
+    expect(checkout).toHaveBeenLastCalledWith('A2', 'CREDIT_CARD');
+  });
 });

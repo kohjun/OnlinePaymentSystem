@@ -100,6 +100,14 @@ public class TossPaymentIntentService {
         }
     }
 
+    /** 꺼 둔 결제수단은 재고와 좌석을 잡기 전에 거절한다. */
+    private void requireEnabledPaymentMethod(String paymentMethod) {
+        String problem = tossProperties.paymentMethodProblem(paymentMethod);
+        if (problem != null) {
+            throw new MarketplaceCheckoutException(HttpStatus.BAD_REQUEST, "VIRTUAL_ACCOUNT_DISABLED", problem);
+        }
+    }
+
     /**
      * 마켓플레이스 재고는 판매 이벤트 결제로만 판다.
      *
@@ -133,6 +141,7 @@ public class TossPaymentIntentService {
             }
             return toResponse(existing);
         }
+        requireEnabledPaymentMethod(request.getPaymentInfo().getPaymentMethod());
 
         String intentId = "TOSS-INTENT-" + IdGenerator.generateEventId();
         TossPaymentIntent intent = TossPaymentIntent.builder()
@@ -187,6 +196,9 @@ public class TossPaymentIntentService {
                 : shippingAddressService.resolveShippingInfo(request.getCustomerId(), request.getShippingInfo()));
 
         TossPaymentIntent existing = repository.findByIdempotencyKey(request.getIdempotencyKey()).orElse(null);
+        if (existing == null) {
+            requireEnabledPaymentMethod(request.getPaymentInfo().getPaymentMethod());
+        }
         if (existing == null && checkoutType == MarketplaceCheckoutType.DIRECT) {
             commercePolicyService.requireDirectPurchaseCapacity(event, actor, request.getQuantity());
         }
@@ -305,6 +317,10 @@ public class TossPaymentIntentService {
         // 차단 이전에 만들어진 일반 intent도 Toss 승인 전에 막는다.
         if (!hasText(intent.getMarketplaceCheckoutType())) {
             requireNonMarketplaceProduct(intent.getProductId());
+        }
+        // 설정을 끄기 전에 만든 intent로도 계좌를 새로 발급하지 않는다. 이미 승인을 요청한 건은 그대로 이어 간다.
+        if (!hasText(intent.getPaymentKey())) {
+            requireEnabledPaymentMethod(intent.getPaymentMethod());
         }
 
         boolean isLockRequired = "RAFFLE_WINNER".equals(intent.getMarketplaceCheckoutType())

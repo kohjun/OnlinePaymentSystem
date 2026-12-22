@@ -164,6 +164,8 @@ payment:
     base-url: ${TOSS_BASE_URL:https://api.tosspayments.com}
     mode: live
     api-version: ${TOSS_API_VERSION:2022-11-16}
+    # 미입금 재고 반환, 환불 계좌, 입금 통보 처리가 끝나기 전에는 켜지 않는다(README의 Virtual account 참고).
+    virtual-account-enabled: ${TOSS_VIRTUAL_ACCOUNT_ENABLED:false}
     webhook:
       enabled: true
       path-token: ${TOSS_WEBHOOK_PATH_TOKEN}

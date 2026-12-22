@@ -64,4 +64,20 @@ class TossPaymentsPropertiesTest {
         assertNotNull(properties(null).clientKeyProblem(), "키가 null이어도 안내해야 합니다");
         assertFalse(properties(null).hasUsablePaymentWindowClientKey());
     }
+
+    @Test
+    @DisplayName("가상계좌는 기본으로 꺼져 있고 게이트웨이가 받는 표기를 모두 막는다")
+    void virtualAccountIsBlockedByDefaultInEverySpellingTheGatewayAccepts() {
+        TossPaymentsProperties properties = properties("test_ck_abcdef0123456789");
+
+        assertFalse(properties.isVirtualAccountEnabled());
+        assertNotNull(properties.paymentMethodProblem("VIRTUAL_ACCOUNT"));
+        assertNotNull(properties.paymentMethodProblem(" virtual_Account\t"));
+        assertNull(properties.paymentMethodProblem("CREDIT_CARD"));
+        assertNull(properties.paymentMethodProblem("BANK_TRANSFER"));
+        assertNull(properties.paymentMethodProblem(null));
+
+        properties.setVirtualAccountEnabled(true);
+        assertNull(properties.paymentMethodProblem("VIRTUAL_ACCOUNT"));
+    }
 }

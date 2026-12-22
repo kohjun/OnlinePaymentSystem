@@ -273,6 +273,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-toss-sa
 
 The script loads `.env` into the child process without printing values, requires `test_` keys, and performs only a lookup for a random nonexistent order ID.
 
+### Virtual account (off by default)
+
+`TOSS_VIRTUAL_ACCOUNT_ENABLED` (`payment.toss.virtual-account-enabled`) defaults to `false`. While it is off, every checkout-intent endpoint and `/api/reservations/complete` reject `VIRTUAL_ACCOUNT` with `400` before any stock or seat is held, and the storefront hides the option. The storefront reads `virtualAccountEnabled` from `GET /api/payments/health`. Accounts that were already issued keep being processed.
+
+Do not turn it on until these are fixed:
+
+- Release the stock, seat, or winner offer when nobody deposits before the due date or the account is cancelled. The intent currently stays `WAITING_FOR_DEPOSIT` and keeps the hold.
+- Commit the authorization fence and the payment row before the provider call that issues the account, and refund a deposit when the order cannot be created.
+- Hold stock before issuing an account through `POST /api/payments/toss/intents`.
+- Collect the buyer's refund account and send it with the cancellation. Paid orders cannot be refunded without it.
+- Create the order from the deposit webhook. The webhook currently returns the stored waiting response, and only the reconciliation job picks the deposit up.
+- Count `WAITING_FOR_DEPOSIT` in the purchase limit, duplicate-checkout, seat-release, and listing-pause checks.
+- Block shipment and payout when Toss moves a payment from `DONE` back to `WAITING_FOR_DEPOSIT`.
+- Look the payment up when the issue result is unknown, so the buyer still gets the account number, and stop answering `400` from confirm when an account is issued.
+- Check the method the buyer actually used in the Toss window. The server only sees the method named in the intent, so a modified client can still pick a virtual account on a card intent. Until then, also keep virtual accounts out of the Toss merchant contract.
+
 ## Lookup APIs
 
 Useful read endpoints:

@@ -26,6 +26,8 @@ public class TossPaymentsProperties {
     private String mode = "test";
     private String apiVersion = "2022-11-16";
     private String testCode;
+    /** 미입금 만료, 환불 계좌, 입금 통보 처리가 끝날 때까지 가상계좌 결제를 새로 시작하지 못하게 막는다. */
+    private boolean virtualAccountEnabled = false;
     private Webhook webhook = new Webhook();
     private Reconciliation reconciliation = new Reconciliation();
 
@@ -51,6 +53,18 @@ public class TossPaymentsProperties {
         if (isWidgetClientKey()) {
             return "결제위젯 연동 키는 지원하지 않습니다. Toss 개발자센터에서 'API 개별 연동 키'의 "
                     + "클라이언트 키(test_ck_ 또는 live_ck_)를 TOSS_CLIENT_KEY에 설정하세요.";
+        }
+        return null;
+    }
+
+    /**
+     * 꺼 둔 결제수단이면 사용자에게 보여줄 문장을, 쓸 수 있으면 null을 돌려준다.
+     * 게이트웨이가 공백과 대소문자를 무시하므로 여기서도 똑같이 비교한다.
+     */
+    public String paymentMethodProblem(String paymentMethod) {
+        if (!virtualAccountEnabled && paymentMethod != null
+                && "VIRTUAL_ACCOUNT".equalsIgnoreCase(paymentMethod.trim())) {
+            return "가상계좌 결제는 현재 사용할 수 없습니다. 다른 결제수단을 선택해 주세요.";
         }
         return null;
     }

@@ -10,6 +10,7 @@ const mockApi = vi.hoisted(() => ({
   listSellerReviews: vi.fn(),
   publicListingImages: vi.fn(),
   addresses: vi.fn(),
+  paymentConfig: vi.fn(),
   createIntent: vi.fn(),
   confirmToss: vi.fn(),
   tossIntentStatus: vi.fn(),
@@ -42,6 +43,7 @@ describe('Real payment method, virtual account recovery, and structured settleme
   it('lets buyer select VIRTUAL_ACCOUNT or BANK_TRANSFER and forwards choice to createIntent and openTossPayment', async () => {
     mockApi.listSellerReviews.mockResolvedValue([]);
     mockApi.publicListingImages.mockResolvedValue([]);
+    mockApi.paymentConfig.mockResolvedValue({ virtualAccountEnabled: true });
     mockApi.addresses.mockResolvedValue([{ addressId: 'ADDR-1', recipientName: '김구매', contactPhone: '010-1234-5678', addressLine1: '서울시 강남구', defaultAddress: true }]);
     mockApi.createIntent.mockResolvedValue({
       intentId: 'INT-VA',
@@ -85,7 +87,7 @@ describe('Real payment method, virtual account recovery, and structured settleme
       />
     );
 
-    const vaButton = screen.getByRole('button', { name: /가상계좌/ });
+    const vaButton = await screen.findByRole('button', { name: /가상계좌/ });
     fireEvent.click(vaButton);
     expect(vaButton).toHaveAttribute('aria-pressed', 'true');
 
