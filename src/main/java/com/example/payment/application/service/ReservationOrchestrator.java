@@ -196,9 +196,16 @@ public class ReservationOrchestrator {
                 log.warn("[Phase 2] Inventory confirmation failed: txId={}, reservationId={}",
                         transactionId, reservation.getReservationId());
 
-                // 재고 확정 실패 시 결제/주문 보상
+                // 재고 확정 실패 시 결제/주문/재고 보상
                 compensatePayment(transactionId, payment.getPaymentId());
                 compensateOrder(transactionId, order.getOrderId(), request.getCustomerId());
+                // 취소하지 않으면 확정 실패가 남긴 동기화 작업이 환불된 예약을 뒤늦게 확정할 수 있다.
+                inventoryManagementService.rollbackReservation(
+                        transactionId,
+                        reservation.getReservationId(),
+                        order.getOrderId(),
+                        "재고 확정 실패"
+                );
 
                 return CompleteReservationResponse.failed("재고 확정 실패");
             }

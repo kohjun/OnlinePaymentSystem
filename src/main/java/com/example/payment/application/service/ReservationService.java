@@ -7,6 +7,7 @@ import com.example.payment.domain.model.reservation.ReservationStatus;
 import com.example.payment.domain.repository.InventoryReservationRecordRepository;
 import com.example.payment.infrastructure.persistence.redis.repository.CacheService;
 import com.example.payment.infrastructure.util.IdGenerator;
+import com.example.payment.infrastructure.util.ResourceReservationInfrastructureException;
 import com.example.payment.infrastructure.util.ResourceReservationService;
 
 import lombok.AllArgsConstructor;
@@ -30,6 +31,8 @@ public class ReservationService {
     private final CacheService cacheService;
     private final ResourceReservationService redisReservationService;
     private final InventoryReservationRecordRepository reservationRecordRepository;
+    private final InventorySyncIssueService inventorySyncIssueService;
+    private final InventoryHoldService inventoryHoldService;
 
     private static final int DEFAULT_RESERVATION_TTL_SECONDS = 300; // 5분
 
@@ -56,12 +59,19 @@ public class ReservationService {
             // ===================================
             // 1. Redis에서 재고 선점 (Lua 스크립트)
             // ===================================
-            boolean success = redisReservationService.reserveResource(
-                    lockKey,
-                    quantity,
-                    Duration.ofSeconds(DEFAULT_RESERVATION_TTL_SECONDS),
-                    reservationId
-            );
+            boolean success;
+            try {
+                success = redisReservationService.reserveResource(
+                        lockKey,
+                        quantity,
+                        Duration.ofSeconds(DEFAULT_RESERVATION_TTL_SECONDS),
+                        reservationId
+                );
+            } catch (ResourceReservationInfrastructureException unknownResult) {
+                // 응답만 못 받았을 뿐 Redis에서는 선점됐거나 뒤늦게 선점될 수 있다.
+                returnAbandonedHold(reservationId, productId, quantity);
+                throw unknownResult;
+            }
 
             if (!success) {
                 String message = "Redis 재고 선점 실패";
@@ -84,21 +94,15 @@ public class ReservationService {
                     .build();
 
             try {
-                reservationRecordRepository.saveAndFlush(InventoryReservationRecord.builder()
-                        .reservationId(reservation.getReservationId())
-                        .productId(reservation.getProductId())
-                        .customerId(reservation.getCustomerId())
-                        .quantity(reservation.getQuantity())
-                        .status(reservation.getStatus().name())
-                        .expiresAt(reservation.getExpiresAt())
-                        .createdAt(reservation.getCreatedAt())
-                        .build());
+                inventoryHoldService.recordStandaloneHold(reservationId, productId, customerId, quantity,
+                        reservation.getExpiresAt());
+            } catch (InventoryHoldService.InsufficientInventoryException databaseShortage) {
+                log.warn("Redis granted a hold the database cannot back: txId={}, productId={}, quantity={}",
+                        transactionId, productId, quantity);
+                returnAbandonedHold(reservationId, productId, quantity);
+                return null;
             } catch (RuntimeException databaseFailure) {
-                try {
-                    redisReservationService.releaseResource(lockKey, quantity, reservationId);
-                } catch (RuntimeException compensationFailure) {
-                    databaseFailure.addSuppressed(compensationFailure);
-                }
+                returnAbandonedHold(reservationId, productId, quantity);
                 throw databaseFailure;
             }
 
@@ -120,6 +124,30 @@ public class ReservationService {
             log.error("[Phase 1] Error during inventory reservation: txId={}, productId={}, customerId={}",
                     transactionId, productId, customerId, e);
             throw new ReservationException("재고 선점 실패", e);
+        }
+    }
+
+    /**
+     * 실패한 요청의 Redis 선점을 되돌린다. 되돌리지 못하면 대사 작업이 이어받도록 기록을 남긴다.
+     *
+     * 예약 번호를 요청마다 새로 만들고 재시도에 다시 쓰지 않으므로, 실패한 즉시 취소 표시를 남겨도 된다.
+     * 호출한 쪽이 원래 실패를 그대로 던질 수 있도록 여기서는 예외를 던지지 않는다.
+     */
+    private void returnAbandonedHold(String reservationId, String productId, int quantity) {
+        try {
+            redisReservationService.releaseUncertainResource("inventory:" + productId, quantity, reservationId);
+        } catch (RuntimeException releaseFailure) {
+            try {
+                inventorySyncIssueService.record(reservationId, productId, quantity,
+                        "ROLLBACK_RELEASE_REQUIRED", releaseFailure);
+                log.warn("Redis hold release queued: reservationId={}, productId={}, quantity={}",
+                        reservationId, productId, quantity, releaseFailure);
+            } catch (RuntimeException recordFailure) {
+                // Redis와 DB가 모두 응답하지 않는다. 남은 단서가 이 로그뿐이므로 되돌리는 데 필요한 값을 모두 남긴다.
+                recordFailure.addSuppressed(releaseFailure);
+                log.error("Redis hold may be leaked and could not be recorded: reservationId={}, productId={}, quantity={}",
+                        reservationId, productId, quantity, recordFailure);
+            }
         }
     }
 
@@ -149,17 +177,10 @@ public class ReservationService {
                 return false;
             }
 
-            String resourceKey = "inventory:" + reservation.getProductId();
-            int quantityToRelease = reservation.getQuantity();
-
-            boolean cancelled = redisReservationService.releaseResource(resourceKey, quantityToRelease, reservation.getReservationId());
+            boolean cancelled = releaseHold(reservation);
 
             if (cancelled) {
                 reservation.setStatus(ReservationStatus.CANCELLED);
-                reservationRecordRepository.findById(reservationId).ifPresent(record -> {
-                    record.setStatus(ReservationStatus.CANCELLED.name());
-                    reservationRecordRepository.save(record);
-                });
 
                 String cacheKey = "reservation:" + reservationId;
                 cacheService.cacheData(cacheKey, reservation, DEFAULT_RESERVATION_TTL_SECONDS);
@@ -169,7 +190,7 @@ public class ReservationService {
                 return true;
 
             } else {
-                log.warn("Failed to cancel reservation in Redis: reservationId={}", reservationId);
+                log.warn("Reservation was already released: reservationId={}", reservationId);
                 return false;
             }
 
@@ -178,6 +199,22 @@ public class ReservationService {
                     transactionId, reservationId, e);
             throw new ReservationException("Failed to cancel inventory reservation", e);
         }
+    }
+
+    private boolean releaseHold(InventoryReservation reservation) {
+        String reservationId = reservation.getReservationId();
+        InventoryReservationRecord record = reservationRecordRepository.findById(reservationId).orElse(null);
+        if (record != null && InventoryHoldService.STANDALONE_SOURCE.equals(record.getSourceType())) {
+            return inventoryHoldService.releaseStandaloneHold(reservationId);
+        }
+        // DB 재고를 줄이지 않던 때의 단독 예약이거나 다른 경로의 예약이다. DB 수량은 여기서 되돌리지 않는다.
+        boolean released = redisReservationService.releaseResource(
+                "inventory:" + reservation.getProductId(), reservation.getQuantity(), reservationId);
+        if (released && record != null) {
+            record.setStatus(ReservationStatus.CANCELLED.name());
+            reservationRecordRepository.save(record);
+        }
+        return released;
     }
 
     /**
@@ -212,23 +249,13 @@ public class ReservationService {
     }
 
     /**
-     * 예약 상태를 'CONFIRMED'로 업데이트하고 캐시를 갱신
+     * 확정된 예약으로 캐시를 갱신
      */
-    public void confirmReservationStatus(InventoryReservation reservation) {
-        if (reservation == null) {
-            throw new ReservationException("Cannot confirm a null inventory reservation");
-        }
-
-        InventoryReservationRecord record = reservationRecordRepository.findById(reservation.getReservationId())
-                .orElseThrow(() -> new ReservationException(
-                        "Inventory reservation record not found: " + reservation.getReservationId()));
-        record.setStatus(ReservationStatus.CONFIRMED.name());
-        reservationRecordRepository.saveAndFlush(record);
-
+    public void cacheConfirmedReservation(InventoryReservation reservation) {
         reservation.setStatus(ReservationStatus.CONFIRMED);
         String cacheKey = "reservation:" + reservation.getReservationId();
         cacheService.cacheData(cacheKey, reservation, DEFAULT_RESERVATION_TTL_SECONDS);
-        log.info("Reservation status set to CONFIRMED and re-cached: {}", reservation.getReservationId());
+        log.info("Confirmed reservation re-cached: {}", reservation.getReservationId());
     }
 
     private String buildEntityIdsJson(String reservationId, String orderId, String paymentId) {

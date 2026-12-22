@@ -67,6 +67,9 @@ class DatabaseStateVerificationTest extends TestcontainersIntegrationSupport {
     @Autowired
     private org.springframework.data.redis.core.RedisTemplate<String, Object> redisTemplate;
 
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
     @MockitoBean
     private MockPaymentGateway mockPaymentGateway;
 
@@ -270,9 +273,14 @@ class DatabaseStateVerificationTest extends TestcontainersIntegrationSupport {
         assertEquals(INITIAL_STOCK - 2, redisInventory.get("available"),
                 "❌ Redis Available 수량이 올바르게 감소하지 않았습니다!");
 
-        // [Then 2] DB에서 Inventory 재조회 (선택사항 - DB 업데이트가 구현된 경우)
-        // 현재 시스템은 Redis 기반이므로 DB는 초기 상태 유지될 수 있음
-        System.out.println("\n✅✅✅ Redis Inventory 수량이 정확하게 업데이트되었습니다!");
+        // [Then 2] DB 재고도 같은 수량만큼 줄어야 한다. 영속성 컨텍스트의 이전 값을 피하려고 직접 조회한다.
+        Map<String, Object> databaseInventory = jdbcTemplate.queryForMap(
+                "select available_quantity, reserved_quantity from inventory where product_id = ?", TEST_PRODUCT_ID);
+        assertEquals(initialAvailable - 2, databaseInventory.get("available_quantity"),
+                "❌ DB Available 수량이 Redis와 함께 감소하지 않았습니다!");
+        assertEquals(initialInventory.getReservedQuantity(), databaseInventory.get("reserved_quantity"),
+                "❌ 확정된 예약이 DB Reserved 수량에 남아 있습니다!");
+        System.out.println("\n✅✅✅ Redis와 DB Inventory 수량이 정확하게 업데이트되었습니다!");
     }
 
     @Test

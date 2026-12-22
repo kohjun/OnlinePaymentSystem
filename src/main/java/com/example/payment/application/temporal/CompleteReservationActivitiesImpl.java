@@ -17,6 +17,7 @@ import com.example.payment.infrastructure.gateway.PaymentGatewayFactory;
 import com.example.payment.infrastructure.messaging.outbox.OutboxEventService;
 import com.example.payment.infrastructure.util.ResourceReservationService;
 import com.example.payment.presentation.dto.response.CompleteReservationResponse;
+import io.temporal.activity.Activity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -73,6 +74,9 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
                     .build();
         }
 
+        // 아래에서 실패해도 Redis 선점은 풀지 않는다. 다음 시도가 같은 예약 번호의 선점을 이어 쓰므로,
+        // 여기서 풀면 늦게 실행된 해제나 대사 작업이 재시도로 살아난 선점을 취소할 수 있다.
+        // 모든 시도가 실패하면 워크플로가 부르는 cancelReservation이 되돌린다.
         boolean reserved = resourceReservationService.reserveResource(
                 inventoryKey(command),
                 command.getQuantity(),
@@ -81,43 +85,36 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
         );
 
         if (!reserved) {
+            // 실패를 반환하면 워크플로는 보상 없이 끝난다. 앞선 시도의 스크립트가 아직 실행되지 않았을 수 있다.
+            if (Activity.getExecutionContext().getInfo().getAttempt() > 1) {
+                resourceReservationService.releaseUncertainResource(
+                        inventoryKey(command), command.getQuantity(), command.getReservationId());
+            }
             return ReservationWorkflowStepResult.failure("재고 선점 실패: 재고가 부족합니다");
         }
 
         LocalDateTime expiresAt = LocalDateTime.now().plusSeconds(RESERVATION_TTL_SECONDS);
-        InventoryReservationRecord record;
-        try {
-            record = reservationRepository.saveAndFlush(InventoryReservationRecord.builder()
-                    .reservationId(command.getReservationId())
-                    .productId(command.getProductId())
-                    .customerId(command.getCustomerId())
-                    .quantity(command.getQuantity())
-                    .seatId(command.getSeatId())
-                    .status("RESERVED")
-                    .authorizationState("NOT_STARTED")
-                    .expiresAt(expiresAt)
-                    .createdAt(LocalDateTime.now())
-                    .build());
+        InventoryReservationRecord record = reservationRepository.saveAndFlush(InventoryReservationRecord.builder()
+                .reservationId(command.getReservationId())
+                .productId(command.getProductId())
+                .customerId(command.getCustomerId())
+                .quantity(command.getQuantity())
+                .seatId(command.getSeatId())
+                .status("RESERVED")
+                .authorizationState("NOT_STARTED")
+                .expiresAt(expiresAt)
+                .createdAt(LocalDateTime.now())
+                .build());
 
-            Inventory inventory = inventoryRepository.findByIdForUpdate(command.getProductId())
-                    .orElseThrow(() -> new IllegalStateException(
-                            "Inventory not found: " + command.getProductId()));
-            if (inventory.getAvailableQuantity() < command.getQuantity()) {
-                throw new IllegalStateException("Postgres inventory is lower than the Redis reservation result.");
-            }
-            inventory.setAvailableQuantity(inventory.getAvailableQuantity() - command.getQuantity());
-            inventory.setReservedQuantity(inventory.getReservedQuantity() + command.getQuantity());
-            inventoryRepository.saveAndFlush(inventory);
-        } catch (RuntimeException databaseFailure) {
-            try {
-                resourceReservationService.releaseResource(
-                        inventoryKey(command), command.getQuantity(), command.getReservationId());
-            } catch (RuntimeException compensationFailure) {
-                databaseFailure.addSuppressed(compensationFailure);
-                recordInventoryIssue(command, "RESERVE_RELEASE_REQUIRED", compensationFailure);
-            }
-            throw databaseFailure;
+        Inventory inventory = inventoryRepository.findByIdForUpdate(command.getProductId())
+                .orElseThrow(() -> new IllegalStateException(
+                        "Inventory not found: " + command.getProductId()));
+        if (inventory.getAvailableQuantity() < command.getQuantity()) {
+            throw new IllegalStateException("Postgres inventory is lower than the Redis reservation result.");
         }
+        inventory.setAvailableQuantity(inventory.getAvailableQuantity() - command.getQuantity());
+        inventory.setReservedQuantity(inventory.getReservedQuantity() + command.getQuantity());
+        inventoryRepository.saveAndFlush(inventory);
 
         outboxEventService.record("RESERVATION", command.getReservationId(), "RESERVATION_CREATED",
                 "reservation-events", command.getProductId(), payload(command, "RESERVATION_CREATED"));

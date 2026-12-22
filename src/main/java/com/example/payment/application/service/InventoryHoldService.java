@@ -27,6 +27,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public class InventoryHoldService {
 
     private static final String ACTIVE_SEAT_INDEX = "ux_inventory_reservations_active_seat";
+    /** 단독 예약 API가 DB 재고까지 줄여 만든 예약의 source_type. 이 값이 없는 예전 단독 예약은 DB 재고를 줄인 적이 없다. */
+    public static final String STANDALONE_SOURCE = "STANDALONE_RESERVATION";
 
     private final ResourceReservationService resourceReservationService;
     private final InventoryRepository inventoryRepository;
@@ -207,8 +209,81 @@ public class InventoryHoldService {
     @Transactional
     public boolean compensate(com.example.payment.application.temporal.ReservationWorkflowCommand command) {
         var reservation = reservationRepository.findByIdForUpdate(command.getReservationId()).orElse(null);
-        if (reservation != null) authorizationFence.closeBeforeAuthorization(reservation, command);
+        if (reservation == null) {
+            releaseUnrecordedHold(command);
+            return false;
+        }
+        authorizationFence.closeBeforeAuthorization(reservation, command);
         return compensateLocked(reservation);
+    }
+
+    /**
+     * DB에 예약이 없어도 Redis에는 선점이 남아 있거나 뒤늦게 생길 수 있다(응답 시간 초과, 커밋 실패).
+     * 워크플로가 선점 시도를 모두 끝낸 뒤에만 부르므로 취소 표시를 남겨도 재시도를 막지 않는다.
+     */
+    private void releaseUnrecordedHold(com.example.payment.application.temporal.ReservationWorkflowCommand command) {
+        try {
+            resourceReservationService.releaseUncertainResource(inventoryKey(command.getProductId()),
+                    command.getQuantity(), command.getReservationId());
+        } catch (RuntimeException failure) {
+            log.warn("Uncertain Redis hold release queued: reservationId={}", command.getReservationId(), failure);
+            // 이 트랜잭션에 함께 저장한다. 새 트랜잭션은 DB 연결을 하나 더 써서 Redis 장애 때 풀을 고갈시킬 수 있다.
+            // 저장하지 못하면 액티비티가 실패해 워크플로가 보상을 다시 시도한다.
+            syncIssues.save(com.example.payment.domain.entity.InventorySyncIssue.builder()
+                    .issueId("UNKNOWN-HOLD-" + java.util.UUID.nameUUIDFromBytes(
+                            command.getReservationId().getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                    .reservationId(command.getReservationId()).productId(command.getProductId())
+                    .quantity(command.getQuantity()).issueType("ROLLBACK_RELEASE_REQUIRED")
+                    .status("PENDING").attemptCount(0).failureReason(failure.getMessage()).build());
+        }
+    }
+
+    /**
+     * 호출자가 이미 Redis에 선점한 단독 예약을 DB 재고와 한 트랜잭션으로 기록한다.
+     * 여기서 실패하면 DB에는 아무것도 남지 않으므로 호출자가 Redis 선점을 되돌려야 한다.
+     */
+    @Transactional
+    public InventoryReservationRecord recordStandaloneHold(String reservationId, String productId, String customerId,
+                                                           int quantity, LocalDateTime expiresAt) {
+        Inventory inventory = inventoryRepository.findByIdForUpdate(productId)
+                .orElseThrow(() -> new IllegalStateException("Inventory not found: " + productId));
+        if (inventory.getAvailableQuantity() < quantity) {
+            throw new InsufficientInventoryException(productId, quantity);
+        }
+        inventory.setAvailableQuantity(inventory.getAvailableQuantity() - quantity);
+        inventory.setReservedQuantity(inventory.getReservedQuantity() + quantity);
+        inventoryRepository.saveAndFlush(inventory);
+        return reservationRepository.saveAndFlush(InventoryReservationRecord.builder()
+                .reservationId(reservationId)
+                .productId(productId)
+                .customerId(customerId)
+                .quantity(quantity)
+                .status("RESERVED")
+                .sourceType(STANDALONE_SOURCE)
+                .expiresAt(expiresAt)
+                .createdAt(LocalDateTime.now())
+                .build());
+    }
+
+    /**
+     * 단독 예약을 취소하고 DB와 Redis 수량을 함께 되돌린다. 확정된 예약도 되돌린다.
+     *
+     * 단독 예약 API는 환불보다 재고를 먼저 되돌리므로 결제 상태를 보지 않는다. 다른 경로의 예약에 쓰면
+     * 결제가 끝나지 않은 재고가 풀리므로 거절한다.
+     *
+     * @return 이번 호출이 수량을 되돌렸으면 true, 이미 취소되거나 만료된 예약이면 false
+     */
+    @Transactional
+    public boolean releaseStandaloneHold(String reservationId) {
+        InventoryReservationRecord reservation = reservationRepository.findByIdForUpdate(reservationId)
+                .orElseThrow(() -> new IllegalStateException("INVENTORY_HOLD_NOT_FOUND: " + reservationId));
+        if (!STANDALONE_SOURCE.equals(reservation.getSourceType())) {
+            throw new IllegalStateException("NOT_A_STANDALONE_HOLD: " + reservationId);
+        }
+        if (!java.util.Set.of("RESERVED", "CONFIRMED").contains(reservation.getStatus())) {
+            return false;
+        }
+        return releaseLocked(reservation, "CANCELLED");
     }
 
     private boolean compensateLocked(InventoryReservationRecord reservation) {

@@ -1,9 +1,7 @@
 package com.example.payment.application.service;
 
 import com.example.payment.domain.model.inventory.InventoryConfirmation;
-import com.example.payment.application.service.ReservationService;
 import com.example.payment.domain.model.reservation.InventoryReservation;
-import com.example.payment.infrastructure.util.ResourceReservationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -19,7 +17,7 @@ import java.time.LocalDateTime;
 public class InventoryManagementService {
 
     private final ReservationService reservationService;
-    private final ResourceReservationService redisReservationService;
+    private final InventoryHoldService inventoryHoldService;
 
     /**
      * 예약 확정 (Phase 2)
@@ -43,30 +41,9 @@ public class InventoryManagementService {
         }
 
         try {
-            // ===================================
-            // Redis에서 재고 확정 (Lua: confirm_reservation.lua)
-            // ===================================
-            String resourceKey = "inventory:" + reservation.getProductId();
-            int quantityToConfirm = reservation.getQuantity();
-
-            boolean redisConfirmed = redisReservationService.confirmResource(
-                    resourceKey,
-                    quantityToConfirm,
-                    reservationId
-            );
-
-            if (!redisConfirmed) {
-                log.error("Redis reservation confirmation failed: txId={}, reservationId={}",
-                        transactionId, reservationId);
-                return InventoryConfirmation.failure(
-                        reservationId, orderId, paymentId, "Redis 예약 확정 실패"
-                );
-            }
-
-            // ===================================
-            // 예약 객체 상태 업데이트 (Cache)
-            // ===================================
-            reservationService.confirmReservationStatus(reservation);
+            // Redis 확정, DB 예약 상태와 재고 수량을 함께 처리한다.
+            inventoryHoldService.confirm(reservationId, orderId, paymentId);
+            reservationService.cacheConfirmedReservation(reservation);
 
             log.info("[Phase 2] Inventory reservation confirmed: txId={}, reservationId={}",
                     transactionId, reservationId);
@@ -106,15 +83,7 @@ public class InventoryManagementService {
                 return true;
             }
 
-            // Redis에서 예약 취소
-            String resourceKey = "inventory:" + reservation.getProductId();
-            int quantityToRelease = reservation.getQuantity();
-
-            boolean cancelled = redisReservationService.releaseResource(
-                    resourceKey,
-                    quantityToRelease,
-                    reservationId
-            );
+            boolean cancelled = reservationService.cancelReservation(transactionId, reservationId, "SYSTEM");
 
             if (cancelled) {
                 log.info("[Compensation] Inventory reservation rolled back: txId={}, reservationId={}",
@@ -122,7 +91,7 @@ public class InventoryManagementService {
                 return true;
 
             } else {
-                log.warn("Failed to cancel reservation in Redis: reservationId={}", reservationId);
+                log.warn("[Compensation] Reservation was already released: reservationId={}", reservationId);
                 return false;
             }
 
