@@ -8,32 +8,46 @@ LOCK TABLE inventory_reservations IN SHARE ROW EXCLUSIVE MODE;
 ANALYZE inventory_reservations;
 ANALYZE toss_payment_intents;
 ANALYZE marketplace_orders;
+ANALYZE payments;
 
 CREATE TEMPORARY TABLE ticket_seat_claims ON COMMIT DROP AS
 WITH orders_by_reservation AS (
     SELECT DISTINCT ON (reservation_id)
            reservation_id,
            marketplace_order_id,
-           status IN ('REFUNDED', 'CANCELLED') AS closed
+           status
     FROM marketplace_orders
     WHERE reservation_id IS NOT NULL
-    ORDER BY reservation_id, status IN ('REFUNDED', 'CANCELLED'), created_at
+    ORDER BY reservation_id,
+             CASE status WHEN 'REFUNDED' THEN 2 WHEN 'CANCELLED' THEN 1 ELSE 0 END,
+             created_at
+), payments_by_reservation AS (
+    -- V51 이전에 시작된 결제는 선점에 표시가 없고 payments에만 남아 있다. 이미 승인됐을 수 있다.
+    SELECT DISTINCT ON (reservation_id)
+           reservation_id,
+           payment_id
+    FROM payments
+    WHERE status NOT IN ('FAILED', 'REFUNDED')
+    ORDER BY reservation_id, created_at DESC
 ), claims AS (
     SELECT r.reservation_id,
            r.product_id,
            r.customer_id,
            r.quantity,
            r.status,
-           r.payment_id,
+           COALESCE(r.payment_id, p.payment_id) AS payment_id,
            r.created_at,
            i.seat_id,
            o.marketplace_order_id,
-           COALESCE(o.closed, FALSE) AS closed_order,
+           COALESCE(o.status IN ('REFUNDED', 'CANCELLED'), FALSE) AS closed_order,
+           COALESCE(o.status = 'REFUNDED', FALSE) AS refunded,
            -- 결제가 시작된 선점은 승인이 확정될 때까지 RESERVED로 남는다.
-           r.status = 'CONFIRMED' OR r.authorization_state = 'STARTED' OR r.payment_id IS NOT NULL AS charged
+           r.status = 'CONFIRMED' OR r.authorization_state = 'STARTED' OR r.payment_id IS NOT NULL
+               OR p.payment_id IS NOT NULL AS charged
     FROM inventory_reservations r
     JOIN toss_payment_intents i ON i.intent_id = r.claimed_intent_id
     LEFT JOIN orders_by_reservation o ON o.reservation_id = r.reservation_id
+    LEFT JOIN payments_by_reservation p ON p.reservation_id = r.reservation_id
     WHERE r.origin = 'DIRECT_INTENT'
       AND r.status IN ('RESERVED', 'CONFIRMED')
       AND r.seat_id IS NULL
@@ -44,8 +58,7 @@ SELECT c.*,
        EXISTS (SELECT 1 FROM inventory_reservations a WHERE a.active_seat_id = c.seat_id) AS seat_taken,
        ROW_NUMBER() OVER (
            PARTITION BY c.seat_id
-           ORDER BY c.closed_order,
-                    CASE WHEN c.status = 'CONFIRMED' THEN 0 WHEN c.charged THEN 1 ELSE 2 END,
+           ORDER BY CASE WHEN NOT c.charged THEN 3 WHEN c.closed_order THEN 2 WHEN c.status = 'CONFIRMED' THEN 0 ELSE 1 END,
                     c.created_at,
                     c.reservation_id
        ) AS claim_order
@@ -79,6 +92,7 @@ ALTER TABLE inventory_sync_issues ADD CONSTRAINT chk_inventory_sync_issue_type C
 ));
 
 -- 어느 구매자를 환불할지는 사람이 정해야 하므로 자동 처리하지 않고 운영자 확인 목록(FAILED)에 올린다.
+-- CANCELLED 주문은 정산만 취소됐고 환불은 되지 않았을 수 있어 함께 올린다.
 INSERT INTO inventory_sync_issues (
     issue_id, reservation_id, product_id, quantity, issue_type, status, failure_reason,
     attempt_count, created_at, updated_at
@@ -99,4 +113,4 @@ SELECT 'SEAT-CONFLICT-' || MD5(c.reservation_id),
 FROM ticket_seat_claims c
 JOIN inventory_reservations w ON w.active_seat_id = c.seat_id AND w.reservation_id <> c.reservation_id
 WHERE c.charged
-  AND NOT c.closed_order;
+  AND NOT c.refunded;

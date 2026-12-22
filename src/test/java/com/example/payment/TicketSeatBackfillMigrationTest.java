@@ -58,6 +58,19 @@ class TicketSeatBackfillMigrationTest {
             sale(jdbc, "PAYING-B", "SEAT-8", "RESERVED", null, 3);
             jdbc.update("update inventory_reservations set authorization_state = 'STARTED', authorization_started_at = now()"
                     + " where reservation_id in ('RES-PAYING-A', 'RES-PAYING-B')");
+            // V51 이전에 시작된 결제는 선점에 표시가 없고 payments에만 남아 있다.
+            sale(jdbc, "IDLE-OLD", "SEAT-10", "RESERVED", null, 1);
+            sale(jdbc, "OLD-PAYING-A", "SEAT-10", "RESERVED", null, 2);
+            sale(jdbc, "OLD-PAYING-B", "SEAT-10", "RESERVED", null, 3);
+            payment(jdbc, "IDLE-OLD", "FAILED");
+            payment(jdbc, "OLD-PAYING-A", "UNKNOWN");
+            payment(jdbc, "OLD-PAYING-B", "PROCESSING");
+            // 정산만 취소된 주문은 환불되지 않았으므로, 좌석은 유효한 구매자가 갖고 운영자가 확인한다.
+            sale(jdbc, "UNREFUNDED", "SEAT-11", "CONFIRMED", "CANCELLED", 1);
+            sale(jdbc, "VALID", "SEAT-11", "CONFIRMED", "PAID", 2);
+            // 환불된 좌석은 다시 팔지 않으므로 결제 전 선점이 가져가지 못한다.
+            sale(jdbc, "REFUNDED-ONLY", "SEAT-12", "CONFIRMED", "REFUNDED", 2);
+            sale(jdbc, "WAITING", "SEAT-12", "RESERVED", null, 1);
             // 좌석을 이미 제대로 가진 선점이 있으면 뒤에 팔린 건이 빼앗거나 마이그레이션을 멈추지 않는다.
             sale(jdbc, "SEATED", "SEAT-9", "CONFIRMED", "PAID", 2);
             jdbc.update("update inventory_reservations set seat_id = 'SEAT-9', active_seat_id = 'SEAT-9'"
@@ -92,6 +105,13 @@ class TicketSeatBackfillMigrationTest {
             assertSeat(after, "IDLE", null, null);
             assertSeat(after, "PAYING-A", "SEAT-8", "SEAT-8");
             assertSeat(after, "PAYING-B", "SEAT-8", null);
+            assertSeat(after, "IDLE-OLD", null, null);
+            assertSeat(after, "OLD-PAYING-A", "SEAT-10", "SEAT-10");
+            assertSeat(after, "OLD-PAYING-B", "SEAT-10", null);
+            assertSeat(after, "UNREFUNDED", "SEAT-11", null);
+            assertSeat(after, "VALID", "SEAT-11", "SEAT-11");
+            assertSeat(after, "REFUNDED-ONLY", "SEAT-12", "SEAT-12");
+            assertSeat(after, "WAITING", null, null);
             assertSeat(after, "SEATED", "SEAT-9", "SEAT-9");
             assertSeat(after, "LATE", "SEAT-9", null);
             assertSeat(after, "WINNER", null, null);
@@ -99,11 +119,12 @@ class TicketSeatBackfillMigrationTest {
             List<Map<String, Object>> issues = after.queryForList(
                     "select reservation_id, status, failure_reason from inventory_sync_issues"
                             + " where issue_type = 'SEAT_CONFLICT_REVIEW_REQUIRED' order by reservation_id");
-            assertEquals(List.of("RES-LATE", "RES-PAYING-B", "RES-SECOND"),
+            assertEquals(List.of("RES-LATE", "RES-OLD-PAYING-B", "RES-PAYING-B", "RES-SECOND", "RES-UNREFUNDED"),
                     issues.stream().map(issue -> issue.get("reservation_id")).toList());
             // PENDING이면 자동 재고 보정이 처리하려 든다. 사람이 볼 목록에 바로 올린다.
             assertTrue(issues.stream().allMatch(issue -> "FAILED".equals(issue.get("status"))));
-            assertTrue(String.valueOf(issues.get(2).get("failure_reason")).contains("RES-FIRST"));
+            assertTrue(String.valueOf(issues.get(1).get("failure_reason")).contains("payment=PAY-OLD-PAYING-B"));
+            assertTrue(String.valueOf(issues.get(3).get("failure_reason")).contains("RES-FIRST"));
 
             after.execute("set session_replication_role = replica");
             assertThrows(org.springframework.dao.DuplicateKeyException.class, () -> after.update(
@@ -132,6 +153,12 @@ class TicketSeatBackfillMigrationTest {
                     'SUCCESS', 'http://localhost', 'http://localhost', now(), now())
                 """, "INTENT-" + name, "ORD-" + name, "KEY-" + name, "CUST-" + name, seat);
         if (orderStatus != null) order(jdbc, name, name, orderStatus, minute);
+    }
+
+    private void payment(JdbcTemplate jdbc, String reservation, String status) {
+        jdbc.update("insert into payments (payment_id, order_id, reservation_id, customer_id, amount, currency, method, status, created_at)"
+                        + " values (?, ?, ?, ?, 1000, 'KRW', 'CREDIT_CARD', ?, now())",
+                "PAY-" + reservation, "ORD-" + reservation, "RES-" + reservation, "CUST-" + reservation, status);
     }
 
     private void order(JdbcTemplate jdbc, String orderName, String reservation, String status, int minute) {
