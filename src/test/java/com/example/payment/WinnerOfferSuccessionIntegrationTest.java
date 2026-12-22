@@ -36,6 +36,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -46,6 +47,12 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -82,6 +89,7 @@ class WinnerOfferSuccessionIntegrationTest extends TestcontainersIntegrationSupp
     @Autowired private InventorySyncIssueRepository syncIssueRepository;
     // 예약 키는 Lua 스크립트가 문자열로 쓰므로 JSON 템플릿으로는 읽을 수 없다.
     @Autowired private StringRedisTemplate redisTemplate;
+    @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private AutowireCapableBeanFactory beanFactory;
 
@@ -150,6 +158,32 @@ class WinnerOfferSuccessionIntegrationTest extends TestcontainersIntegrationSupp
         assertTrue(expire(first));
         assertHandedOver(AUCTION_PRODUCT, first.getInventoryReservationId(),
                 offers().get(1).getInventoryReservationId());
+    }
+
+    @Test
+    void twoInstancesExpiringTheSameAuctionOfferHandItOverOnce() throws Exception {
+        AuctionSettlement first = closeAuctionWithTwoBidders();
+
+        assertEquals(1, expireOnTwoInstances(AUCTION_ID, () -> expire(first)));
+
+        assertEquals(List.of(AuctionSettlementStatus.EXPIRED, AuctionSettlementStatus.AWAITING_PAYMENT),
+                offers().stream().map(AuctionSettlement::getStatus).toList());
+        assertEquals(AuctionCloseReason.SOLD,
+                saleEventRepository.findById(AUCTION_ID).orElseThrow().getCloseReason());
+        assertStock(AUCTION_PRODUCT, 0, 1);
+    }
+
+    @Test
+    void twoInstancesExpiringTheSameRaffleOfferHandItOverOnce() throws Exception {
+        // 재고가 남아 있으면 두 번째 처리가 품절로 멈추지 않고 한 명에게 더 넘길 수 있다.
+        stock(RAFFLE_PRODUCT, 2, 2, 2);
+        RaffleWinner first = drawRaffle(List.of("ENTRANT-1", "ENTRANT-2", "ENTRANT-3"));
+
+        assertEquals(1, expireOnTwoInstances(RAFFLE_ID, () -> expire(first)));
+
+        assertEquals(2, raffleWinnerRepository.countBySaleEventId(RAFFLE_ID));
+        assertEquals(1, raffleEntryRepository.countBySaleEventIdAndStatus(RAFFLE_ID, RaffleEntryStatus.WAITLISTED));
+        assertStock(RAFFLE_PRODUCT, 1, 1);
     }
 
     @Test
@@ -248,15 +282,61 @@ class WinnerOfferSuccessionIntegrationTest extends TestcontainersIntegrationSupp
     }
 
     private RaffleWinner drawRaffleWithTwoEntrants() {
-        for (String customerId : List.of("ENTRANT-1", "ENTRANT-2")) {
+        RaffleWinner first = drawRaffle(List.of("ENTRANT-1", "ENTRANT-2"));
+        assertStock(RAFFLE_PRODUCT, 0, 1);
+        return first;
+    }
+
+    private RaffleWinner drawRaffle(List<String> customerIds) {
+        for (String customerId : customerIds) {
             raffleService.enter(RAFFLE_ID, new CommerceActor("USER-" + customerId, customerId),
                     new RaffleEntryRequest());
         }
         RaffleDrawRequest draw = new RaffleDrawRequest();
         draw.setWinnerCount(1);
         raffleService.draw(RAFFLE_ID, draw);
-        assertStock(RAFFLE_PRODUCT, 0, 1);
         return raffleWinnerRepository.findBySaleEventIdOrderByCreatedAtAsc(RAFFLE_ID).get(0);
+    }
+
+    /**
+     * 두 인스턴스의 만료 작업이 같은 제안을 함께 집은 상황. 이벤트 행을 먼저 잠가 둘 다 락 앞에서 기다리게 한 뒤
+     * 풀어 준다.
+     *
+     * @return 만료를 처리했다고 답한 인스턴스 수
+     */
+    private long expireOnTwoInstances(String eventId, Callable<Boolean> expiry) throws Exception {
+        ExecutorService instances = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<Boolean>> results = new TransactionTemplate(transactionManager).execute(status -> {
+                saleEventRepository.findByIdForUpdate(eventId).orElseThrow();
+                List<Future<Boolean>> started = List.of(instances.submit(expiry), instances.submit(expiry));
+                awaitLockWaiters(2);
+                return started;
+            });
+            long handled = 0;
+            for (Future<Boolean> result : results) {
+                if (result.get(30, TimeUnit.SECONDS)) {
+                    handled++;
+                }
+            }
+            return handled;
+        } finally {
+            instances.shutdownNow();
+        }
+    }
+
+    private void awaitLockWaiters(int expected) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (System.nanoTime() < deadline) {
+            Integer waiting = jdbcTemplate.queryForObject(
+                    "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+                    Integer.class);
+            if (waiting != null && waiting >= expected) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
+        }
+        throw new AssertionError("Expiry workers did not reach the event lock");
     }
 
     private boolean expire(AuctionSettlement offer) {

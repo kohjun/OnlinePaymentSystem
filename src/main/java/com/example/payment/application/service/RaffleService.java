@@ -374,14 +374,14 @@ public class RaffleService {
 
     @Transactional
     public boolean expireWinnerOffer(String winnerId, LocalDateTime now) {
-        RaffleWinner expired = raffleWinnerRepository.findById(winnerId).orElse(null);
-        if (expired == null || expired.getCheckoutStatus() != RaffleCheckoutStatus.PENDING
-                || expired.getCheckoutExpiresAt() == null || expired.getCheckoutExpiresAt().isAfter(now)) {
+        // 당첨 엔티티는 이벤트 락을 얻은 뒤에 처음 읽는다. 먼저 읽으면 락을 기다리는 동안 다른 인스턴스가 끝낸
+        // 만료가 영속성 컨텍스트의 옛 상태에 가려져 같은 제안을 두 번 처리한다.
+        String saleEventId = raffleWinnerRepository.findSaleEventId(winnerId).orElse(null);
+        if (saleEventId == null) {
             return false;
         }
-
-        SaleEvent event = requireRaffleEventForUpdate(expired.getSaleEventId());
-        expired = raffleWinnerRepository.findById(winnerId).orElse(null);
+        SaleEvent event = requireRaffleEventForUpdate(saleEventId);
+        RaffleWinner expired = raffleWinnerRepository.findById(winnerId).orElse(null);
         if (expired == null || expired.getCheckoutStatus() != RaffleCheckoutStatus.PENDING
                 || expired.getCheckoutExpiresAt() == null || expired.getCheckoutExpiresAt().isAfter(now)) {
             return false;
