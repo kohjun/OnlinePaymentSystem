@@ -67,6 +67,34 @@ public class SellerPayoutAccount {
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "business_type", nullable = false, length = 32)
+    private SellerBusinessType businessType = SellerBusinessType.INDIVIDUAL;
+
+    @Column(name = "account_number_ciphertext", columnDefinition = "TEXT")
+    private String accountNumberCiphertext;
+
+    @Column(name = "legal_name", length = 200)
+    private String legalName;
+
+    @Column(name = "business_registration_number", length = 30)
+    private String businessRegistrationNumber;
+
+    @Column(name = "contact_email", length = 255)
+    private String contactEmail;
+
+    @Column(name = "contact_phone", length = 40)
+    private String contactPhone;
+
+    @Column(name = "provider_seller_id", length = 100)
+    private String providerSellerId;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "provider_seller_status", nullable = false, length = 40)
+    private ProviderSellerStatus providerSellerStatus = ProviderSellerStatus.UNREGISTERED;
+
     @PrePersist
     void onCreate() {
         LocalDateTime now = LocalDateTime.now();

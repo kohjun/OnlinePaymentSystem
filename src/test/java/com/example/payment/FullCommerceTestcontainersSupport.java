@@ -66,6 +66,8 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
             new java.util.concurrent.atomic.AtomicReference<>(Map.of());
     static final java.util.concurrent.atomic.AtomicBoolean DROP_PAYOUT_RESPONSE = new java.util.concurrent.atomic.AtomicBoolean();
     static final java.util.concurrent.ConcurrentMap<String, Map<String, Object>> PAYOUTS = new java.util.concurrent.ConcurrentHashMap<>();
+    static final java.util.concurrent.ConcurrentMap<String, String> PAYOUT_SELLERS = new java.util.concurrent.ConcurrentHashMap<>();
+    static final String PAYOUT_SECURITY_KEY = "00112233445566778899aabbccddeeff".repeat(2);
     static final java.util.concurrent.atomic.AtomicReference<CancelResponseBarrier> PAYOUT_RESPONSE_BARRIER =
             new java.util.concurrent.atomic.AtomicReference<>();
 
@@ -119,6 +121,7 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
         PAYOUT_LOOKUP_OVERRIDES.set(Map.of());
         DROP_PAYOUT_RESPONSE.set(false);
         PAYOUTS.clear();
+        PAYOUT_SELLERS.clear();
         var barrier = CANCEL_RESPONSE_BARRIER.getAndSet(null);
         if (barrier != null) barrier.releaseResponse.countDown();
         TOSS_PAYMENTS.clear();
@@ -164,47 +167,8 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
     private static void handleTossRequest(HttpExchange exchange) throws IOException {
         try {
             String path = exchange.getRequestURI().getPath();
-            if ("POST".equals(exchange.getRequestMethod()) && "/v1/payouts".equals(path)) {
-                PAYOUT_SUBMIT_CALLS.incrementAndGet();
-                Map<String, Object> request = OBJECT_MAPPER.readValue(exchange.getRequestBody(), new TypeReference<>() {});
-                String key = exchange.getRequestHeaders().getFirst("Idempotency-Key");
-                if (key == null || !key.equals(request.get("refPayoutId"))) {
-                    sendJson(exchange, 400, Map.of("code", "INVALID_IDEMPOTENCY_KEY")); return;
-                }
-                var payout = PAYOUTS.computeIfAbsent(key, ignored -> Map.of("payoutId", "payout-" + java.util.UUID.randomUUID(),
-                        "status", "DONE", "refPayoutId", key, "amount", request.get("amount"), "currency", request.get("currency")));
-                var barrier = PAYOUT_RESPONSE_BARRIER.getAndSet(null);
-                if (barrier != null) {
-                    barrier.providerCommitted.countDown();
-                    try {
-                        if (!barrier.releaseResponse.await(45, java.util.concurrent.TimeUnit.SECONDS)) {
-                            exchange.close(); return;
-                        }
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt(); exchange.close(); return;
-                    }
-                }
-                if (DROP_PAYOUT_RESPONSE.compareAndSet(true, false)) { exchange.close(); return; }
-                sendJson(exchange, 200, payout);
-                return;
-            }
-            if ("GET".equals(exchange.getRequestMethod()) && ("/v1/payouts".equals(path) || path.startsWith("/v1/payouts/"))) {
-                PAYOUT_LOOKUP_CALLS.incrementAndGet();
-                int failureStatus = PAYOUT_LOOKUP_HTTP_STATUS.get();
-                if (failureStatus != 0) {
-                    sendJson(exchange, failureStatus, Map.of("code", "PAYOUT_LOOKUP_UNAVAILABLE")); return;
-                }
-                if ("/v1/payouts".equals(path)) {
-                    String key = org.springframework.web.util.UriComponentsBuilder.fromUri(exchange.getRequestURI())
-                            .build().getQueryParams().getFirst("refPayoutId");
-                    var payout = key == null ? null : PAYOUTS.get(java.net.URLDecoder.decode(key, StandardCharsets.UTF_8));
-                    sendJson(exchange, 200, payout == null ? java.util.List.of() : java.util.List.of(payoutReceipt(payout)));
-                } else {
-                    String id = path.substring("/v1/payouts/".length());
-                    var payout = PAYOUTS.values().stream().filter(value -> id.equals(value.get("payoutId"))).findFirst();
-                    if (payout.isPresent()) sendJson(exchange, 200, payoutReceipt(payout.get()));
-                    else sendJson(exchange, 404, Map.of("code", "PAYOUT_NOT_FOUND"));
-                }
+            if (path.startsWith("/v2/")) {
+                handlePayoutRequest(exchange, path);
                 return;
             }
             if ("POST".equals(exchange.getRequestMethod()) && "/v1/payments/confirm".equals(path)) {
@@ -283,15 +247,130 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
         }
     }
 
+    /** 지급대행 v2: 본문은 JWE(dir/A256GCM)로만 주고받고, 송금 목적지는 먼저 등록한 셀러 id여야 한다. */
+    private static void handlePayoutRequest(HttpExchange exchange, String path) throws IOException {
+        if (!"ENCRYPTION".equals(exchange.getRequestHeaders().getFirst("TossPayments-api-security-mode"))) {
+            sendJson(exchange, 400, Map.of("code", "ENCRYPTION_REQUIRED")); return;
+        }
+        if ("POST".equals(exchange.getRequestMethod()) && "/v2/sellers".equals(path)) {
+            Map<String, Object> request = OBJECT_MAPPER.readValue(decryptPayoutBody(exchange), new TypeReference<>() {});
+            var account = (Map<String, Object>) request.get("account");
+            String id = "seller-" + java.util.UUID.randomUUID();
+            PAYOUT_SELLERS.put(id, String.valueOf(account.get("accountNumber")));
+            sendEncrypted(exchange, 200, "seller", Map.of("id", id, "refSellerId", request.get("refSellerId"), "status", "APPROVED"));
+            return;
+        }
+        if ("GET".equals(exchange.getRequestMethod()) && path.startsWith("/v2/sellers/")) {
+            String id = path.substring("/v2/sellers/".length());
+            if (PAYOUT_SELLERS.containsKey(id)) sendEncrypted(exchange, 200, "seller", Map.of("id", id, "status", "APPROVED"));
+            else sendEncrypted(exchange, 404, "error", Map.of("code", "NOT_FOUND_SELLER"));
+            return;
+        }
+        if ("POST".equals(exchange.getRequestMethod()) && "/v2/payouts".equals(path)) {
+            PAYOUT_SUBMIT_CALLS.incrementAndGet();
+            java.util.List<Map<String, Object>> items = OBJECT_MAPPER.readValue(decryptPayoutBody(exchange), new TypeReference<>() {});
+            Map<String, Object> request = items.get(0);
+            String key = exchange.getRequestHeaders().getFirst("Idempotency-Key");
+            if (items.size() != 1 || key == null || !key.equals(request.get("refPayoutId"))) {
+                sendEncrypted(exchange, 400, "error", Map.of("code", "INVALID_IDEMPOTENCY_KEY")); return;
+            }
+            if (!PAYOUT_SELLERS.containsKey(String.valueOf(request.get("destination")))) {
+                sendEncrypted(exchange, 400, "error", Map.of("code", "NOT_FOUND_SELLER")); return;
+            }
+            var amount = (Map<String, Object>) request.get("amount");
+            var payout = PAYOUTS.computeIfAbsent(key, ignored -> Map.of("payoutId", "payout-" + java.util.UUID.randomUUID(),
+                    "status", "COMPLETED", "refPayoutId", key, "amount", amount.get("value"), "currency", amount.get("currency"),
+                    "payoutDate", request.get("payoutDate")));
+            var barrier = PAYOUT_RESPONSE_BARRIER.getAndSet(null);
+            if (barrier != null) {
+                barrier.providerCommitted.countDown();
+                try {
+                    if (!barrier.releaseResponse.await(45, java.util.concurrent.TimeUnit.SECONDS)) {
+                        exchange.close(); return;
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt(); exchange.close(); return;
+                }
+            }
+            if (DROP_PAYOUT_RESPONSE.compareAndSet(true, false)) { exchange.close(); return; }
+            sendEncrypted(exchange, 200, "payout", Map.of("items", java.util.List.of(payoutItem(payout))));
+            return;
+        }
+        if ("GET".equals(exchange.getRequestMethod()) && ("/v2/payouts".equals(path) || path.startsWith("/v2/payouts/"))) {
+            PAYOUT_LOOKUP_CALLS.incrementAndGet();
+            int failureStatus = PAYOUT_LOOKUP_HTTP_STATUS.get();
+            if (failureStatus != 0) {
+                sendEncrypted(exchange, failureStatus, "error", Map.of("code", "PAYOUT_LOOKUP_UNAVAILABLE")); return;
+            }
+            if ("/v2/payouts".equals(path)) {
+                // 실제 API처럼 기간으로만 찾는다. refPayoutId 조회는 제공되지 않는다.
+                var query = org.springframework.web.util.UriComponentsBuilder.fromUri(exchange.getRequestURI()).build().getQueryParams();
+                String from = query.getFirst("payoutDateGte");
+                String to = query.getFirst("payoutDateLte");
+                sendEncrypted(exchange, 200, "payout", Map.of("items", PAYOUTS.values().stream()
+                        .filter(value -> from.compareTo(value.get("payoutDate").toString()) <= 0
+                                && to.compareTo(value.get("payoutDate").toString()) >= 0)
+                        .map(value -> payoutItem(payoutReceipt(value))).toList()));
+            } else {
+                String id = path.substring("/v2/payouts/".length());
+                var payout = PAYOUTS.values().stream().filter(value -> id.equals(value.get("payoutId"))).findFirst();
+                if (payout.isPresent()) sendEncrypted(exchange, 200, "payout", payoutItem(payoutReceipt(payout.get())));
+                else sendEncrypted(exchange, 404, "error", Map.of("code", "NOT_FOUND_PAYOUT"));
+            }
+            return;
+        }
+        sendJson(exchange, 404, Map.of("code", "NOT_FOUND"));
+    }
+
     private static Map<String, Object> payoutReceipt(Map<String, Object> stored) {
         Map<String, Object> receipt = new LinkedHashMap<>(stored);
         receipt.putAll(PAYOUT_LOOKUP_OVERRIDES.get());
         return receipt;
     }
 
+    private static Map<String, Object> payoutItem(Map<String, Object> payout) {
+        return Map.of("id", payout.get("payoutId"), "refPayoutId", payout.get("refPayoutId"), "status", payout.get("status"),
+                "payoutDate", payout.get("payoutDate"),
+                "amount", Map.of("currency", payout.get("currency"), "value", payout.get("amount")));
+    }
+
+    // 운영 코드의 코덱을 다시 쓰면 같은 실수가 양쪽에서 상쇄되므로 라이브러리로 직접 암복호화한다.
+    private static String decryptPayoutBody(HttpExchange exchange) throws IOException {
+        try {
+            var jwe = com.nimbusds.jose.JWEObject.parse(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            var header = jwe.getHeader();
+            if (!com.nimbusds.jose.JWEAlgorithm.DIR.equals(header.getAlgorithm())
+                    || !com.nimbusds.jose.EncryptionMethod.A256GCM.equals(header.getEncryptionMethod())
+                    || header.getCustomParam("iat") == null || header.getCustomParam("nonce") == null) {
+                throw new IllegalStateException("Unexpected JWE header");
+            }
+            jwe.decrypt(new com.nimbusds.jose.crypto.DirectDecrypter(java.util.HexFormat.of().parseHex(PAYOUT_SECURITY_KEY)));
+            return jwe.getPayload().toString();
+        } catch (java.text.ParseException | com.nimbusds.jose.JOSEException failure) {
+            throw new IllegalStateException("Payout request is not encrypted with the security key", failure);
+        }
+    }
+
+    private static void sendEncrypted(HttpExchange exchange, int status, String entityType, Object entityBody) throws IOException {
+        try {
+            var jwe = new com.nimbusds.jose.JWEObject(new com.nimbusds.jose.JWEHeader(
+                    com.nimbusds.jose.JWEAlgorithm.DIR, com.nimbusds.jose.EncryptionMethod.A256GCM),
+                    new com.nimbusds.jose.Payload(OBJECT_MAPPER.writeValueAsString(
+                            Map.of("version", "2022-11-16", "entityType", entityType, "entityBody", entityBody))));
+            jwe.encrypt(new com.nimbusds.jose.crypto.DirectEncrypter(java.util.HexFormat.of().parseHex(PAYOUT_SECURITY_KEY)));
+            send(exchange, status, "text/plain; charset=utf-8", jwe.serialize());
+        } catch (com.nimbusds.jose.JOSEException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
     private static void sendJson(HttpExchange exchange, int status, Object body) throws IOException {
-        byte[] bytes = OBJECT_MAPPER.writeValueAsString(body).getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        send(exchange, status, "application/json; charset=utf-8", OBJECT_MAPPER.writeValueAsString(body));
+    }
+
+    private static void send(HttpExchange exchange, int status, String contentType, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", contentType);
         exchange.sendResponseHeaders(status, bytes.length);
         exchange.getResponseBody().write(bytes);
         exchange.close();

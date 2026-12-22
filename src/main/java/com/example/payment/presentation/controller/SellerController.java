@@ -184,6 +184,28 @@ public class SellerController {
         }
     }
 
+    @PostMapping("/{sellerId}/payout-account/sync")
+    public ResponseEntity<?> syncPayoutAccountOnboarding(@PathVariable String sellerId) {
+        authorizationGuard.requireSellerAccess(sellerId);
+        return ResponseEntity.ok(sellerPayoutAccountService.syncOnboardingStatus(sellerId));
+    }
+
+    @GetMapping("/{sellerId}/statements")
+    public ResponseEntity<?> getStatements(@PathVariable String sellerId) {
+        authorizationGuard.requireSellerAccess(sellerId);
+        return ResponseEntity.ok(sellerPayoutService.getSellerStatements(sellerId));
+    }
+
+    @PostMapping("/{sellerId}/statements/generate")
+    public ResponseEntity<?> generateStatement(
+            @PathVariable String sellerId,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) java.time.LocalDate periodStart,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) java.time.LocalDate periodEnd
+    ) {
+        authorizationGuard.requireSellerAccess(sellerId);
+        return ResponseEntity.ok(sellerPayoutService.generateSellerStatement(sellerId, periodStart, periodEnd));
+    }
+
     @PostMapping("/{sellerId}/payouts/{payoutId}/release")
     public ResponseEntity<?> releasePayout(
             @PathVariable String sellerId,

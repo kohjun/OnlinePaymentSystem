@@ -74,6 +74,106 @@ class InventoryReconciliationJobTest {
         org.mockito.Mockito.verify(inventorySyncIssueRepository, org.mockito.Mockito.never()).save(org.mockito.ArgumentMatchers.any());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "RESERVE_RELEASE_REQUIRED,RESERVED", "RESERVE_RELEASE_REQUIRED,CONFIRMED",
+            "ROLLBACK_RELEASE_REQUIRED,RESERVED", "ROLLBACK_RELEASE_REQUIRED,CONFIRMED"})
+    void releaseRecordLeftByAFailedAttemptDoesNotCancelTheRetriedHold(String issueType, String status) {
+        var issue = pendingIssue(issueType);
+        when(inventoryReservationRecordRepository.findById("HOLD-1")).thenReturn(java.util.Optional.of(
+                com.example.payment.domain.entity.InventoryReservationRecord.builder().status(status).build()));
+
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(job, "reconcileSyncIssues");
+
+        assertEquals("RESOLVED", issue.getStatus());
+        org.mockito.Mockito.verifyNoInteractions(resourceReservationService);
+    }
+
+    @Test
+    void releaseRecordWithoutDatabaseReservationBlocksTheLateReserveScript() {
+        var issue = pendingIssue("ROLLBACK_RELEASE_REQUIRED");
+
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(job, "reconcileSyncIssues");
+
+        assertEquals("RESOLVED", issue.getStatus());
+        org.mockito.Mockito.verify(resourceReservationService)
+                .releaseUncertainResource("inventory:PROD-001", 1, "HOLD-1");
+    }
+
+    @Test
+    void committedReleaseIsStillAppliedToRedis() {
+        var issue = pendingIssue("RELEASE_REDIS_REQUIRED");
+        when(inventoryReservationRecordRepository.findById("HOLD-1")).thenReturn(java.util.Optional.of(
+                com.example.payment.domain.entity.InventoryReservationRecord.builder().status("CANCELLED").build()));
+
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(job, "reconcileSyncIssues");
+
+        assertEquals("RESOLVED", issue.getStatus());
+        org.mockito.Mockito.verify(resourceReservationService).releaseResource("inventory:PROD-001", 1, "HOLD-1");
+    }
+
+    private com.example.payment.domain.entity.InventorySyncIssue pendingIssue(String issueType) {
+        var issue = com.example.payment.domain.entity.InventorySyncIssue.builder()
+                .issueId("ISSUE-1").reservationId("HOLD-1").productId("PROD-001").quantity(1)
+                .issueType(issueType).status("PENDING").attemptCount(0).build();
+        when(inventorySyncIssueRepository.findByStatusAndIssueTypeInOrderByUpdatedAtAsc(
+                org.mockito.ArgumentMatchers.eq("PENDING"), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(issue));
+        when(inventorySyncIssueRepository.findById("ISSUE-1")).thenReturn(java.util.Optional.of(issue));
+        when(transactionManager.getTransaction(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.springframework.transaction.support.SimpleTransactionStatus());
+        return issue;
+    }
+
+    @Test
+    void rolledBackHoldThatNeverReachedRedisIsResolved() {
+        var issue = pendingIssue("ROLLBACK_RELEASE_REQUIRED", 0);
+        when(resourceReservationService.releaseUncertainResource("inventory:PROD-001", 1, "HOLD-3")).thenReturn(false);
+
+        job.reconcileInventoryCounters();
+
+        assertEquals("RESOLVED", issue.getStatus());
+        assertEquals(0, issue.getAttemptCount());
+    }
+
+    @Test
+    void rolledBackHoldIsRetriedForAsLongAsRedisIsUnavailable() {
+        var issue = pendingIssue("ROLLBACK_RELEASE_REQUIRED", 19);
+        when(resourceReservationService.releaseUncertainResource("inventory:PROD-001", 1, "HOLD-3"))
+                .thenThrow(new com.example.payment.infrastructure.util.ResourceReservationUnreachableException(
+                        "Redis unavailable", null));
+
+        job.reconcileInventoryCounters();
+
+        assertEquals("PENDING", issue.getStatus());
+        assertEquals(19, issue.getAttemptCount());
+    }
+
+    @Test
+    void committedReleaseWithoutARedisReservationStillNeedsReview() {
+        var issue = pendingIssue("RELEASE_REDIS_REQUIRED", 19);
+        when(resourceReservationService.releaseResource("inventory:PROD-001", 1, "HOLD-3"))
+                .thenThrow(new com.example.payment.infrastructure.util.ResourceReservationRejectedException(
+                        "code=RESERVATION_NOT_FOUND"));
+
+        job.reconcileInventoryCounters();
+
+        assertEquals("FAILED", issue.getStatus());
+    }
+
+    private com.example.payment.domain.entity.InventorySyncIssue pendingIssue(String type, int attempts) {
+        var issue = com.example.payment.domain.entity.InventorySyncIssue.builder()
+                .issueId("ISSUE-3").reservationId("HOLD-3").productId("PROD-001")
+                .quantity(1).issueType(type).status("PENDING").attemptCount(attempts).build();
+        when(inventorySyncIssueRepository.findByStatusAndIssueTypeInOrderByUpdatedAtAsc(
+                org.mockito.ArgumentMatchers.eq("PENDING"), org.mockito.ArgumentMatchers.argThat(types -> types.contains(type)),
+                org.mockito.ArgumentMatchers.any())).thenReturn(List.of(issue));
+        when(inventorySyncIssueRepository.findById("ISSUE-3")).thenReturn(java.util.Optional.of(issue));
+        when(transactionManager.getTransaction(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.springframework.transaction.support.SimpleTransactionStatus());
+        return issue;
+    }
+
     @Test
     void findMismatches_detectsCounterMismatch() {
         Inventory inventory = Inventory.builder()

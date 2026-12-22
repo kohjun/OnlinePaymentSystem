@@ -60,7 +60,7 @@ class WinnerHoldTimeZoneRegressionTest {
     void winnerHoldKeepsItsFullCheckoutWindow() {
         InventoryHoldService holds = new InventoryHoldService(resources, inventories, reservations,
                 mock(InventorySyncIssueService.class), mock(InventoryReleasePolicy.class),
-                mock(InventorySyncIssueRepository.class), mock(ReservationAuthorizationFence.class));
+                mock(InventorySyncIssueRepository.class), mock(ReservationAuthorizationFence.class), Runnable::run);
         // RaffleService·AuctionService.createWinnerOffer와 같은 방식으로 만든 만료 시각.
         LocalDateTime expiresAt = LocalDateTime.now(ZoneOffset.UTC).plusMinutes(30);
         when(reservations.findByIdForUpdate("WINRES-RAFFLE-1")).thenReturn(Optional.empty());

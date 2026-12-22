@@ -23,5 +23,10 @@ public class TossPaymentIntentResponse {
     private String successUrl;
     private String failUrl;
     private String status;
+    private String paymentMethod;
+    private String virtualAccountBank;
+    private String virtualAccountNumber;
+    private LocalDateTime virtualAccountDueDate;
+    private String depositorName;
     private LocalDateTime expiresAt;
 }

@@ -12,6 +12,7 @@ import com.example.payment.domain.model.marketplace.SaleEventStatus;
 import com.example.payment.domain.model.marketplace.SaleType;
 import com.example.payment.domain.repository.AuctionBidRepository;
 import com.example.payment.domain.repository.AuctionSettlementRepository;
+import com.example.payment.domain.repository.InventoryRepository;
 import com.example.payment.domain.repository.MarketplaceListingRepository;
 import com.example.payment.domain.repository.SaleEventRepository;
 import com.example.payment.infrastructure.util.AfterCommitExecutor;
@@ -48,6 +49,7 @@ public class AuctionService {
     private final AuctionBidRepository auctionBidRepository;
     private final AuctionSettlementRepository auctionSettlementRepository;
     private final InventoryHoldService inventoryHoldService;
+    private final InventoryRepository inventoryRepository;
     private final CommercePolicyService commercePolicyService;
     private final MarketplaceRealtimeService marketplaceRealtimeService;
     private final RedisTemplate<String, Object> redisTemplate;
@@ -324,19 +326,19 @@ public class AuctionService {
 
     @Transactional
     public boolean expireWinnerOffer(String settlementId, LocalDateTime now) {
+        // 정산 엔티티는 이벤트 락을 얻은 뒤에 처음 읽는다. 먼저 읽으면 락을 기다리는 동안 다른 인스턴스가 끝낸
+        // 만료가 영속성 컨텍스트의 옛 상태에 가려져 같은 제안을 두 번 처리한다.
+        String saleEventId = auctionSettlementRepository.findSaleEventId(settlementId).orElse(null);
+        if (saleEventId == null) {
+            return false;
+        }
+        SaleEvent event = requireAuctionEventForUpdate(saleEventId);
         AuctionSettlement expired = auctionSettlementRepository.findById(settlementId).orElse(null);
         if (expired == null || expired.getStatus() != AuctionSettlementStatus.AWAITING_PAYMENT
                 || expired.getCheckoutExpiresAt() == null || expired.getCheckoutExpiresAt().isAfter(now)) {
             return false;
         }
-
-        SaleEvent event = requireAuctionEventForUpdate(expired.getSaleEventId());
-        expired = auctionSettlementRepository.findById(settlementId).orElse(null);
-        if (expired == null || expired.getStatus() != AuctionSettlementStatus.AWAITING_PAYMENT
-                || expired.getCheckoutExpiresAt() == null || expired.getCheckoutExpiresAt().isAfter(now)) {
-            return false;
-        }
-        if (!inventoryHoldService.releaseForOfferExpiry(expired.getInventoryReservationId())) {
+        if (!inventoryHoldService.mayExpireOffer(expired.getInventoryReservationId())) {
             return false;
         }
 
@@ -374,20 +376,30 @@ public class AuctionService {
                 .findFirst()
                 .orElse(null);
 
-        if (successor != null) {
+        boolean hasSuccessor = successor != null;
+        if (successor == null) {
+            inventoryHoldService.releaseForOfferExpiry(expired.getInventoryReservationId());
+        } else {
             int nextSequence = priorOffers.stream()
                     .map(AuctionSettlement::getOfferSequence)
                     .filter(sequence -> sequence != null)
                     .max(Integer::compareTo)
                     .orElse(0) + 1;
-            createWinnerOffer(event, successor, nextSequence, now);
+            try {
+                createWinnerOffer(event, successor, nextSequence, now, expired.getInventoryReservationId());
+            } catch (InventoryHoldService.InsufficientInventoryException soldElsewhere) {
+                // 넘길 재고가 이미 팔렸다. 만료는 그대로 확정하고 더 제안하지 않는다.
+                hasSuccessor = false;
+                event.setCloseReason(AuctionCloseReason.INVENTORY_UNAVAILABLE);
+                saleEventRepository.save(event);
+            }
         }
 
         AuctionStatusResponse snapshot = status(event.getSaleEventId());
-        boolean hasSuccessor = successor != null;
+        boolean successorOffered = hasSuccessor;
         AfterCommitExecutor.run(() -> {
             marketplaceRealtimeService.publishAuction(event.getSaleEventId(), "winner-offer-expired", snapshot);
-            if (hasSuccessor) {
+            if (successorOffered) {
                 marketplaceRealtimeService.publishAuction(event.getSaleEventId(), "winner-offered", snapshot);
             }
         });
@@ -427,8 +439,14 @@ public class AuctionService {
 
         if (existingSettlement == null) {
             try {
-                createWinnerOffer(event, highest, 1, LocalDateTime.now(ZoneOffset.UTC));
+                createWinnerOffer(event, highest, 1, LocalDateTime.now(ZoneOffset.UTC), null);
             } catch (InventoryHoldService.InsufficientInventoryException unavailable) {
+                // 마감은 되돌릴 수 없다. DB에 재고가 남았으면 Redis가 아직 맞춰지지 않은 것이므로 열어 두고 다시 시도한다.
+                if (inventoryRepository.findById(event.getProductId())
+                        .filter(inventory -> inventory.getAvailableQuantity() > 0).isPresent()) {
+                    throw new MarketplaceCheckoutException(HttpStatus.CONFLICT, "INVENTORY_SYNC_PENDING",
+                            "재고 상태를 맞추는 중이라 경매를 마감하지 않았습니다. 잠시 뒤 다시 시도해 주세요.");
+                }
                 highest.setStatus(AuctionBidStatus.CANCELLED);
                 auctionBidRepository.save(highest);
                 event.setStatus(SaleEventStatus.ENDED);
@@ -446,21 +464,35 @@ public class AuctionService {
         return status(eventId);
     }
 
+    /** @param expiredReservationId 재고를 넘겨줄 만료된 예약. 첫 제안이면 null이고 재고를 새로 잡는다. */
     private AuctionSettlement createWinnerOffer(SaleEvent event, AuctionBid bid,
-                                                 int offerSequence, LocalDateTime now) {
+                                                 int offerSequence, LocalDateTime now,
+                                                 String expiredReservationId) {
         String settlementId = "AUCTSET-" + shortId();
         String reservationId = "WINRES-AUCT-" + settlementId;
         LocalDateTime expiresAt = now.plusMinutes(winnerCheckoutTtlMinutes);
-        inventoryHoldService.hold(
-                reservationId,
-                event.getProductId(),
-                bid.getCustomerId(),
-                1,
-                expiresAt,
-                "AUCTION_WINNER",
-                "AUCTION_SETTLEMENT",
-                settlementId
-        );
+        if (expiredReservationId == null) {
+            inventoryHoldService.hold(
+                    reservationId,
+                    event.getProductId(),
+                    bid.getCustomerId(),
+                    1,
+                    expiresAt,
+                    "AUCTION_WINNER",
+                    "AUCTION_SETTLEMENT",
+                    settlementId
+            );
+        } else {
+            inventoryHoldService.handOver(
+                    expiredReservationId,
+                    reservationId,
+                    bid.getCustomerId(),
+                    expiresAt,
+                    "AUCTION_WINNER",
+                    "AUCTION_SETTLEMENT",
+                    settlementId
+            );
+        }
         bid.setStatus(AuctionBidStatus.WINNING);
         auctionBidRepository.save(bid);
         AuctionSettlement settlement = auctionSettlementRepository.save(AuctionSettlement.builder()

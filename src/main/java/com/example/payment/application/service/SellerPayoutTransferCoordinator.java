@@ -65,6 +65,10 @@ public class SellerPayoutTransferCoordinator {
                         payout.getPayoutId(),
                         payout.getSellerId(),
                         account.getAccountRef(),
+                        account.getProviderSellerId(),
+                        payout.getScheduleType() != null ? payout.getScheduleType().name() : "SCHEDULED",
+                        payout.getScheduledPayoutDate(),
+                        "EverySale 정산 (" + payout.getSourceId() + ")",
                         transfer.getAmount(),
                         transfer.getCurrency(),
                         idempotencyKey
@@ -76,7 +80,8 @@ public class SellerPayoutTransferCoordinator {
         }
 
         SellerPayoutTransfer saved = applyResult(transfer, result);
-        if (saved.getStatus() != PayoutTransferStatus.SUCCEEDED) {
+        if (saved.getStatus() != PayoutTransferStatus.SUCCEEDED
+                && saved.getStatus() != PayoutTransferStatus.PROCESSING) {
             throw new IllegalStateException("Payout transfer did not succeed: " + saved.getStatus());
         }
         return saved;

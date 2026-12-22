@@ -42,6 +42,20 @@ public interface SellerPayoutRepository extends JpaRepository<SellerPayout, Stri
 
     boolean existsBySourceTypeAndSourceId(String sourceType, String sourceId);
 
+    java.util.List<SellerPayout> findByStatusOrderByCreatedAtAsc(SellerPayoutStatus status);
+
+    java.util.List<SellerPayout> findByStatusAndScheduledPayoutDateLessThanEqualOrderByCreatedAtAsc(
+            SellerPayoutStatus status,
+            java.time.LocalDate scheduledPayoutDate
+    );
+
+    java.util.List<SellerPayout> findBySellerIdAndStatusAndReleasedAtBetweenOrderByReleasedAtAsc(
+            String sellerId,
+            SellerPayoutStatus status,
+            java.time.LocalDateTime start,
+            java.time.LocalDateTime end
+    );
+
     long countByStatus(SellerPayoutStatus status);
 
     List<SellerPayout> findByStatusOrderByCreatedAtAsc(SellerPayoutStatus status, Pageable pageable);

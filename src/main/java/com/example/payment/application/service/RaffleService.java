@@ -324,7 +324,8 @@ public class RaffleService {
                     seedCommitment,
                     entrySnapshotHash,
                     defaultText(request.getOperatorId(), "system"),
-                    now
+                    now,
+                    null
             );
         }
 
@@ -373,19 +374,19 @@ public class RaffleService {
 
     @Transactional
     public boolean expireWinnerOffer(String winnerId, LocalDateTime now) {
+        // 당첨 엔티티는 이벤트 락을 얻은 뒤에 처음 읽는다. 먼저 읽으면 락을 기다리는 동안 다른 인스턴스가 끝낸
+        // 만료가 영속성 컨텍스트의 옛 상태에 가려져 같은 제안을 두 번 처리한다.
+        String saleEventId = raffleWinnerRepository.findSaleEventId(winnerId).orElse(null);
+        if (saleEventId == null) {
+            return false;
+        }
+        SaleEvent event = requireRaffleEventForUpdate(saleEventId);
         RaffleWinner expired = raffleWinnerRepository.findById(winnerId).orElse(null);
         if (expired == null || expired.getCheckoutStatus() != RaffleCheckoutStatus.PENDING
                 || expired.getCheckoutExpiresAt() == null || expired.getCheckoutExpiresAt().isAfter(now)) {
             return false;
         }
-
-        SaleEvent event = requireRaffleEventForUpdate(expired.getSaleEventId());
-        expired = raffleWinnerRepository.findById(winnerId).orElse(null);
-        if (expired == null || expired.getCheckoutStatus() != RaffleCheckoutStatus.PENDING
-                || expired.getCheckoutExpiresAt() == null || expired.getCheckoutExpiresAt().isAfter(now)) {
-            return false;
-        }
-        if (!inventoryHoldService.releaseForOfferExpiry(expired.getInventoryReservationId())) {
+        if (!inventoryHoldService.mayExpireOffer(expired.getInventoryReservationId())) {
             return false;
         }
 
@@ -398,7 +399,9 @@ public class RaffleService {
                 "래플 " + event.getSaleEventId() + "의 결제 기회가 다음 순위 응모자에게 넘어갑니다.",
                 "RAFFLE_WINNER",
                 expired.getWinnerId(),
+                // 추첨 당첨자는 모두 순번 1이므로 고객 ID까지 넣어야 당첨마다 키가 고유하다.
                 "raffle:" + event.getSaleEventId() + ":offer-expired:" + expired.getOfferSequence()
+                        + ":" + expired.getCustomerId()
         );
         raffleEntryRepository.findById(expired.getEntryId()).ifPresent(entry -> {
             entry.setStatus(RaffleEntryStatus.NOT_SELECTED);
@@ -408,51 +411,73 @@ public class RaffleService {
         RaffleEntry successor = raffleEntryRepository
                 .findFirstBySaleEventIdAndStatusOrderByDrawRankAsc(event.getSaleEventId(), RaffleEntryStatus.WAITLISTED)
                 .orElse(null);
-        if (successor != null) {
-            successor.setStatus(RaffleEntryStatus.WINNER);
-            raffleEntryRepository.save(successor);
+        boolean hasSuccessor = successor != null;
+        if (successor == null) {
+            inventoryHoldService.releaseForOfferExpiry(expired.getInventoryReservationId());
+        } else {
             int nextSequence = raffleWinnerRepository.findFirstBySaleEventIdOrderByOfferSequenceDesc(event.getSaleEventId())
                     .map(RaffleWinner::getOfferSequence)
                     .orElse(0) + 1;
-            createWinnerOffer(
-                    event,
-                    successor,
-                    nextSequence,
-                    expired.getDrawSeed(),
-                    expired.getDrawSeedCommitment(),
-                    expired.getEntrySnapshotHash(),
-                    "winner-offer-expiry-worker",
-                    now
-            );
+            try {
+                createWinnerOffer(
+                        event,
+                        successor,
+                        nextSequence,
+                        expired.getDrawSeed(),
+                        expired.getDrawSeedCommitment(),
+                        expired.getEntrySnapshotHash(),
+                        "winner-offer-expiry-worker",
+                        now,
+                        expired.getInventoryReservationId()
+                );
+                successor.setStatus(RaffleEntryStatus.WINNER);
+                raffleEntryRepository.save(successor);
+            } catch (InventoryHoldService.InsufficientInventoryException soldElsewhere) {
+                // 넘길 재고가 이미 팔렸다. 만료는 그대로 확정하고 응모자는 대기 상태로 둔다.
+                hasSuccessor = false;
+            }
         }
 
         RaffleStatusResponse snapshot = status(event.getSaleEventId(), null);
-        boolean hasSuccessor = successor != null;
+        boolean successorOffered = hasSuccessor;
         AfterCommitExecutor.run(() -> {
             marketplaceRealtimeService.publishRaffle(event.getSaleEventId(), "winner-offer-expired", snapshot);
-            if (hasSuccessor) {
+            if (successorOffered) {
                 marketplaceRealtimeService.publishRaffle(event.getSaleEventId(), "winner-offered", snapshot);
             }
         });
         return true;
     }
 
+    /** @param expiredReservationId 재고를 넘겨줄 만료된 예약. 추첨 때는 null이고 재고를 새로 잡는다. */
     private RaffleWinner createWinnerOffer(SaleEvent event, RaffleEntry entry, int offerSequence,
                                            String seed, String seedCommitment, String entrySnapshotHash,
-                                           String operator, LocalDateTime now) {
+                                           String operator, LocalDateTime now, String expiredReservationId) {
         String winnerId = "RFWIN-" + shortId();
         String reservationId = "WINRES-RAFFLE-" + winnerId;
         LocalDateTime expiresAt = now.plusMinutes(winnerCheckoutTtlMinutes);
-        inventoryHoldService.hold(
-                reservationId,
-                event.getProductId(),
-                entry.getCustomerId(),
-                1,
-                expiresAt,
-                "RAFFLE_WINNER",
-                "RAFFLE_WINNER",
-                winnerId
-        );
+        if (expiredReservationId == null) {
+            inventoryHoldService.hold(
+                    reservationId,
+                    event.getProductId(),
+                    entry.getCustomerId(),
+                    1,
+                    expiresAt,
+                    "RAFFLE_WINNER",
+                    "RAFFLE_WINNER",
+                    winnerId
+            );
+        } else {
+            inventoryHoldService.handOver(
+                    expiredReservationId,
+                    reservationId,
+                    entry.getCustomerId(),
+                    expiresAt,
+                    "RAFFLE_WINNER",
+                    "RAFFLE_WINNER",
+                    winnerId
+            );
+        }
         RaffleWinner winner = raffleWinnerRepository.save(RaffleWinner.builder()
                 .winnerId(winnerId)
                 .saleEventId(event.getSaleEventId())

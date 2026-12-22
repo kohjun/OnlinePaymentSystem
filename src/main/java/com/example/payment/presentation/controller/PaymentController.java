@@ -62,6 +62,7 @@ public class PaymentController {
                     "tossMode", tossPaymentsProperties.getMode(),
                     "tossClientKeyConfigured", hasText(tossPaymentsProperties.getClientKey()),
                     "tossSecretKeyConfigured", hasText(tossPaymentsProperties.getSecretKey()),
+                    "virtualAccountEnabled", tossPaymentsProperties.isVirtualAccountEnabled(),
                     "timestamp", System.currentTimeMillis()
             ));
 

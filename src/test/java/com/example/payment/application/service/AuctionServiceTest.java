@@ -11,6 +11,7 @@ import com.example.payment.domain.model.marketplace.SaleEventStatus;
 import com.example.payment.domain.model.marketplace.SaleType;
 import com.example.payment.domain.repository.AuctionBidRepository;
 import com.example.payment.domain.repository.AuctionSettlementRepository;
+import com.example.payment.domain.repository.InventoryRepository;
 import com.example.payment.domain.repository.MarketplaceListingRepository;
 import com.example.payment.domain.repository.SaleEventRepository;
 import com.example.payment.presentation.dto.request.AuctionBidRequest;
@@ -44,6 +45,7 @@ class AuctionServiceTest {
     private final AuctionBidRepository bidRepository = mock(AuctionBidRepository.class);
     private final AuctionSettlementRepository settlementRepository = mock(AuctionSettlementRepository.class);
     private final InventoryHoldService inventoryHoldService = mock(InventoryHoldService.class);
+    private final InventoryRepository inventoryRepository = mock(InventoryRepository.class);
     private final CommercePolicyService commercePolicyService = mock(CommercePolicyService.class);
     private final MarketplaceRealtimeService marketplaceRealtimeService = mock(MarketplaceRealtimeService.class);
     private final RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
@@ -56,6 +58,7 @@ class AuctionServiceTest {
             bidRepository,
             settlementRepository,
             inventoryHoldService,
+            inventoryRepository,
             commercePolicyService,
             marketplaceRealtimeService,
             redisTemplate,

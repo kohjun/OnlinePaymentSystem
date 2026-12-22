@@ -87,6 +87,7 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
     private final java.util.concurrent.atomic.AtomicBoolean approvalCommitFailed = new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicInteger orderCreationFailures = new java.util.concurrent.atomic.AtomicInteger();
     private volatile boolean failOrderCreation;
+    private volatile boolean failOrderPaid;
     private final java.util.concurrent.atomic.AtomicBoolean crashApprovalDatabase = new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicReference<String> crashedDatabase = new java.util.concurrent.atomic.AtomicReference<>();
     private java.util.concurrent.CountDownLatch databaseWriteFailed;
@@ -120,6 +121,8 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
         org.junit.jupiter.api.Assertions.assertSame(applicationMapper,
                 org.springframework.test.util.ReflectionTestUtils.getField(tossIntentService, "objectMapper"));
     }
+
+    private static final String TICKET_EVENT = "EVT-CONCERT-VIP";
 
     enum CheckoutFault { NONE, RESPONSE_LOSS, APPROVAL_COMMIT_FAILURE, WORKER_REPLACEMENT, DATABASE_CRASH, PROCESS_RESTART, REFUND_PROCESS_RESTART, CANCEL_FIRST, SHIPMENT_FIRST, REFUND_BEFORE_PAYOUT, REFUND_DURING_PAYOUT, REFUND_AFTER_PAYOUT, PAYOUT_RESPONSE_LOSS, PAYOUT_PROCESS_RESTART, PAYOUT_RESTART_REFUND, DISPUTE_FIRST, CONFIRM_FIRST, DISPUTE_REFUND_BLOCKED, ORDER_CREATE_FAILURE, CLOSURE_ROLLBACK, AUTHORIZATION_RACE }
 
@@ -202,6 +205,7 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
         failApprovalCommit.set(false);
         approvalCommitFailed.set(false);
         failOrderCreation = false;
+        failOrderPaid = false;
         orderCreationFailures.set(0);
         crashApprovalDatabase.set(false);
         databaseWriteFailed = new java.util.concurrent.CountDownLatch(1);
@@ -209,6 +213,9 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
             if ("ORDER_CREATED".equals(call.getArgument(2)) && failOrderCreation) {
                 orderCreationFailures.incrementAndGet();
                 throw new org.springframework.dao.TransientDataAccessResourceException("Injected order creation rollback");
+            }
+            if ("ORDER_PAID".equals(call.getArgument(2)) && failOrderPaid) {
+                throw new org.springframework.dao.TransientDataAccessResourceException("Injected order completion rollback");
             }
             if ("PAYMENT_PROCESSED".equals(call.getArgument(2)) && crashApprovalDatabase.compareAndSet(true, false)) {
                 // Crash only this suite's application DB, after the approval update flush and before commit.
@@ -382,8 +389,11 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
         configuration.put("app.payout.transfer.provider", "TOSS_PAYOUTS");
         configuration.put("app.payout.transfer.toss.base-url", configuration.get("payment.toss.base-url"));
         configuration.put("app.payout.transfer.toss.secret-key", "test_sk_payout_e2e");
+        configuration.put("app.payout.transfer.toss.security-key", PAYOUT_SECURITY_KEY);
         configuration.put("app.payout.transfer.toss.mode", "test");
         configuration.put("app.payout.transfer.toss.read-timeout-ms", "60000");
+        // 송금 시점은 시나리오가 정한다. 자동 정산이 켜져 있으면 요청 횟수와 순서를 검증할 수 없다.
+        configuration.put("app.payout.auto-settlement-enabled", "false");
         configuration.put("app.payout.transfer.reconciliation.enabled", String.valueOf(recoverPayouts));
         configuration.put("app.payout.transfer.reconciliation.stale-seconds", "1");
         configuration.put("app.payout.transfer.reconciliation.initial-delay-ms", "1000");
@@ -474,6 +484,8 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
 
         Map<String, Object> checkout = new java.util.HashMap<>(checkoutBody(runId, winnerId));
         checkout.put("paymentInfo", Map.of("amount", amount, "currency", "KRW", "paymentMethod", "CREDIT_CARD"));
+        // 낙찰자 결제에 끼워 넣은 좌석 번호가 남의 공연 좌석을 막으면 안 된다.
+        checkout.put("seatId", TICKET_EVENT + "-SEAT-0020");
         assertEquals(HttpStatus.FORBIDDEN, post(checkoutPath, outsiderHeaders, checkout, String.class).getStatusCode());
         TossPaymentIntentResponse intent = post(checkoutPath, winnerHeaders, checkout,
                 TossPaymentIntentResponse.class, HttpStatus.OK).getBody();
@@ -496,6 +508,8 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
                 "select status from marketplace_orders where sale_event_id=? and customer_id=?",
                 String.class, saleEvent.get("saleEventId"), winnerId);
         assertEquals("PAID", orderStatus);
+        assertEquals(0, jdbc.queryForObject("select count(*) from inventory_reservations where seat_id=?",
+                Integer.class, TICKET_EVENT + "-SEAT-0020"));
         assertEquals("HELD", jdbc.queryForObject(
                 "select p.status from seller_payouts p join marketplace_orders o on p.source_id = o.marketplace_order_id"
                         + " where o.sale_event_id=?", String.class, saleEvent.get("saleEventId")));
@@ -515,6 +529,102 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
         assertNotNull(replay);
         assertEquals("SUCCESS", replay.getStatus());
         assertEquals(1, TOSS_CONFIRM_CALLS.get());
+    }
+
+    /**
+     * 결제가 끝난 좌석은 다시 팔리지 않는다. 티켓은 결제와 함께 발급이 끝나므로, 분쟁으로 환불해도
+     * 다른 발급 완료 주문과 똑같이 재고와 좌석을 자동으로 되돌리지 않는다(docs/adr/payment-recovery.md).
+     */
+    @Test
+    void paidTicketSeatIsNeverSoldTwiceThroughTemporalCheckout() throws Exception {
+        String runId = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        String seatId = TICKET_EVENT + "-SEAT-0011";
+        HttpHeaders buyer = headers("USER-TICKET-A-" + runId, "CUST-TICKET-A-" + runId, "CUSTOMER");
+        HttpHeaders rival = headers("USER-TICKET-B-" + runId, "CUST-TICKET-B-" + runId, "CUSTOMER");
+        HttpHeaders admin = headers("USER-ADMIN-" + runId, "CUST-ADMIN-" + runId, "ADMIN");
+        int stockBefore = inventoryRepository.findById("CONCERT-VIP").orElseThrow().getAvailableQuantity();
+
+        assertEquals("SUCCESS", buyTicket(buyer, "A-" + runId, seatId).getStatus());
+        assertEquals("SOLD", seatStatus(rival, seatId));
+        assertSeatRejected(rival, "B-" + runId, seatId);
+
+        String orderId = jdbc.queryForObject("select marketplace_order_id from marketplace_orders where seat_id=? and status='PAID'",
+                String.class, seatId);
+        post("/api/c2c/orders/" + orderId + "/dispute", buyer, Map.of("reason", "Cannot attend"), String.class, HttpStatus.OK);
+        post("/api/c2c/orders/" + orderId + "/dispute/resolve", admin,
+                Map.of("resolution", "BUYER_REFUND", "note", "Ticket refund drill"), String.class, HttpStatus.OK);
+        assertEquals("REFUNDED", jdbc.queryForObject("select status from marketplace_orders where marketplace_order_id=?",
+                String.class, orderId));
+        assertEquals("SOLD", seatStatus(rival, seatId));
+        assertEquals(stockBefore - 1, inventoryRepository.findById("CONCERT-VIP").orElseThrow().getAvailableQuantity());
+        assertEquals(1, TOSS_CONFIRM_CALLS.get());
+        assertEquals(1, TOSS_CANCEL_CALLS.get());
+    }
+
+    @Test
+    void refundedTicketCheckoutReopensItsSeat() throws Exception {
+        String runId = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        String seatId = TICKET_EVENT + "-SEAT-0012";
+        HttpHeaders buyer = headers("USER-TICKET-A-" + runId, "CUST-TICKET-A-" + runId, "CUSTOMER");
+        HttpHeaders rival = headers("USER-TICKET-B-" + runId, "CUST-TICKET-B-" + runId, "CUSTOMER");
+        int stockBefore = inventoryRepository.findById("CONCERT-VIP").orElseThrow().getAvailableQuantity();
+
+        // 승인된 뒤 주문을 마치지 못하면 워크플로가 환불을 확인하고 좌석을 돌려놓는다.
+        failOrderPaid = true;
+        assertEquals("FAILED", buyTicket(buyer, "A-" + runId, seatId).getStatus());
+        failOrderPaid = false;
+        assertEquals(1, TOSS_CONFIRM_CALLS.get());
+        assertEquals(1, TOSS_CANCEL_CALLS.get());
+        assertEquals(0, jdbc.queryForObject("select count(*) from inventory_reservations where active_seat_id=?",
+                Integer.class, seatId));
+        // 구매자의 단기 좌석 선점은 재시도할 수 있게 남는다. 놓거나 만료되면 누구나 살 수 있다.
+        assertEquals("HELD", seatStatus(rival, seatId));
+        assertEquals(HttpStatus.NO_CONTENT, restTemplate.exchange(
+                url("/api/marketplace/events/" + TICKET_EVENT + "/tickets/seats/" + seatId + "/hold"),
+                HttpMethod.DELETE, new HttpEntity<>(buyer), Void.class).getStatusCode());
+        assertEquals("AVAILABLE", seatStatus(rival, seatId));
+        assertEquals(stockBefore, inventoryRepository.findById("CONCERT-VIP").orElseThrow().getAvailableQuantity());
+
+        assertEquals("SUCCESS", buyTicket(rival, "B-" + runId, seatId).getStatus());
+        assertEquals("SOLD", seatStatus(buyer, seatId));
+        assertSeatRejected(buyer, "A2-" + runId, seatId);
+    }
+
+    private CompleteReservationResponse buyTicket(HttpHeaders buyer, String key, String seatId) throws Exception {
+        post("/api/queue/join", buyer, null, String.class, HttpStatus.OK);
+        post("/api/marketplace/events/" + TICKET_EVENT + "/tickets/seats/" + seatId + "/hold",
+                buyer, null, String.class, HttpStatus.OK);
+        TossPaymentIntentResponse intent = post("/api/marketplace/events/" + TICKET_EVENT + "/checkout/toss/intents",
+                buyer, ticketBody(buyer, key, seatId), TossPaymentIntentResponse.class, HttpStatus.OK).getBody();
+        assertNotNull(intent);
+        post("/api/payments/toss/confirm", buyer, Map.of("intentId", intent.getIntentId(), "paymentKey", "pay_test_ticket_" + key,
+                "orderId", intent.getOrderId(), "amount", intent.getAmount()), String.class);
+        return awaitTerminalStatus(buyer, intent.getIntentId());
+    }
+
+    private void assertSeatRejected(HttpHeaders customer, String key, String seatId) {
+        post("/api/queue/join", customer, null, String.class, HttpStatus.OK);
+        for (ResponseEntity<String> response : java.util.List.of(
+                post("/api/marketplace/events/" + TICKET_EVENT + "/tickets/seats/" + seatId + "/hold", customer, null, String.class),
+                post("/api/marketplace/events/" + TICKET_EVENT + "/checkout/toss/intents", customer,
+                        ticketBody(customer, key, seatId), String.class))) {
+            assertEquals(HttpStatus.CONFLICT, response.getStatusCode(), response.getBody());
+            assertTrue(String.valueOf(response.getBody()).contains("SEAT_ALREADY_RESERVED"), response.getBody());
+        }
+    }
+
+    private Map<String, Object> ticketBody(HttpHeaders customer, String key, String seatId) {
+        Map<String, Object> body = new java.util.HashMap<>(checkoutBody(key, customer.getFirst("X-EverySale-Customer-Id")));
+        body.put("seatId", seatId);
+        body.put("paymentInfo", Map.of("amount", 150000, "currency", "KRW", "paymentMethod", "CREDIT_CARD"));
+        return body;
+    }
+
+    private String seatStatus(HttpHeaders viewer, String seatId) {
+        var map = get("/api/marketplace/events/" + TICKET_EVENT + "/tickets/seats", viewer,
+                com.example.payment.presentation.dto.response.TicketSeatMapResponse.class, HttpStatus.OK).getBody();
+        assertNotNull(map);
+        return map.getSeats().stream().filter(seat -> seatId.equals(seat.getSeatId())).findFirst().orElseThrow().getStatus();
     }
 
     private Map<String, String> publishApprovedListing(String runId, HttpHeaders sellerHeaders, HttpHeaders adminHeaders) {
@@ -1002,10 +1112,12 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
                 post(resolutionPath, admin, resolution, String.class, HttpStatus.BAD_REQUEST);
             }
             post("/api/c2c/seller/payout-account", seller, Map.of("accountRef", "stub-account-" + sellerId,
-                    "bankCode", "E2E", "bankName", "Stub Bank", "accountHolderName", "E2E Seller", "accountLast4", "1234"),
+                    "bankCode", "E2E", "bankName", "Stub Bank", "accountHolderName", "E2E Seller",
+                    "accountLast4", "1234", "accountNumber", "110-222-331234"),
                     String.class, HttpStatus.OK);
             post("/api/sellers/moderation/" + sellerId + "/payout-account", admin,
                     Map.of("approved", true, "note", "Stub account review"), String.class, HttpStatus.OK);
+            assertEquals(java.util.List.of("110222331234"), java.util.List.copyOf(PAYOUT_SELLERS.values()));
             post(releasePath, admin, Map.of(), String.class, HttpStatus.OK);
             assertEquals(HttpStatus.OK, requestAt(peerApplication.port(), "POST", releasePath, admin, Map.of()).getStatusCode());
             if (disputeFirst) post(resolutionPath, admin, resolution, String.class, HttpStatus.OK);
@@ -1030,9 +1142,10 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
         }
         post("/api/c2c/seller/payout-account", seller, Map.of("accountRef", "stub-account-" + sellerId,
                 "bankCode", "E2E", "bankName", "Stub Bank", "accountHolderName", "E2E Seller",
-                "accountLast4", "1234"), String.class, HttpStatus.OK);
+                "accountLast4", "1234", "accountNumber", "110-222-331234"), String.class, HttpStatus.OK);
         post("/api/sellers/moderation/" + sellerId + "/payout-account", admin,
                 Map.of("approved", true, "note", "Stub account review"), String.class, HttpStatus.OK);
+        assertEquals(java.util.List.of("110222331234"), java.util.List.copyOf(PAYOUT_SELLERS.values()));
         var shipment = requestAt(port, "PATCH", "/api/sellers/" + sellerId + "/orders/" + orderId + "/fulfillment",
                 seller, Map.of("fulfillmentStatus", "SHIPPED", "trackingCarrier", "E2E", "trackingNumber", "TRACK-" + orderId));
         assertEquals(HttpStatus.OK, shipment.getStatusCode(), shipment.getBody());

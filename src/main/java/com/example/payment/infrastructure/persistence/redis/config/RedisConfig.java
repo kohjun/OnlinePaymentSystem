@@ -183,4 +183,15 @@ public class RedisConfig {
         script.setResultType(String.class);
         return script;
     }
+
+    /**
+     * 예약 승계 스크립트
+     */
+    @Bean
+    public DefaultRedisScript<String> handOverScript() {
+        DefaultRedisScript<String> script = new DefaultRedisScript<>();
+        script.setLocation(new ClassPathResource("scripts/hand_over_reservation.lua"));
+        script.setResultType(String.class);
+        return script;
+    }
 }

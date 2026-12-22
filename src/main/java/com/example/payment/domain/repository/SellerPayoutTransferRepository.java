@@ -14,6 +14,14 @@ public interface SellerPayoutTransferRepository extends JpaRepository<SellerPayo
     Optional<String> findPayoutId(@org.springframework.data.repository.query.Param("id") String id);
     Optional<SellerPayoutTransfer> findByPayoutIdAndIdempotencyKey(String payoutId, String idempotencyKey);
 
+    Optional<SellerPayoutTransfer> findByIdempotencyKey(String idempotencyKey);
+
+    Optional<SellerPayoutTransfer> findByProviderTransferId(String providerTransferId);
+
+    Optional<SellerPayoutTransfer> findByPayoutId(String payoutId);
+
+    List<SellerPayoutTransfer> findByPayoutIdIn(Collection<String> payoutIds);
+
     List<SellerPayoutTransfer> findByStatusInAndUpdatedAtBeforeOrderByUpdatedAtAsc(
             Collection<com.example.payment.domain.model.marketplace.PayoutTransferStatus> statuses,
             LocalDateTime updatedBefore,

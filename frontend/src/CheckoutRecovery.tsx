@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, CircleAlert, Loader2, RefreshCw, X } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Copy, Landmark, Loader2, RefreshCw, X } from 'lucide-react';
 import { api } from './api';
 import type { CheckoutStatus } from './types';
 
@@ -7,6 +7,7 @@ export function CheckoutRecovery({ customerId }: { customerId: string }) {
   const [result, setResult] = useState<CheckoutStatus>();
   const [error, setError] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [copied, setCopied] = useState(false);
   const storageKey = `everysale.pendingCheckout:${customerId}`;
 
   useEffect(() => {
@@ -48,7 +49,9 @@ export function CheckoutRecovery({ customerId }: { customerId: string }) {
           sessionStorage.removeItem(storageKey);
           return;
         }
-        delay = Math.min(900, Math.max(3, next.retryAfterSeconds ?? 5));
+        delay = next.status === 'WAITING_FOR_DEPOSIT'
+          ? 12
+          : Math.min(900, Math.max(3, next.retryAfterSeconds ?? 5));
       } catch {
         if (stopped) return;
         setError(true);
@@ -61,16 +64,44 @@ export function CheckoutRecovery({ customerId }: { customerId: string }) {
   }, [storageKey, refresh]);
 
   if (!result) return null;
+  const waitingForDeposit = result.status === 'WAITING_FOR_DEPOSIT';
   const title = error ? '거래 상태에 연결할 수 없습니다'
     : result.status === 'SUCCESS' ? '결제가 완료되었습니다'
-      : result.terminal ? '거래가 종료되었습니다'
-        : result.phase === 'MANUAL_REVIEW' ? '운영팀 확인이 필요한 거래입니다'
-          : result.phase === 'REFUND_RECONCILING' ? '환불 결과를 확인하고 있습니다'
-            : result.phase === 'AWAITING_AUTHENTICATION' ? '결제 인증이 아직 확인되지 않았습니다'
-              : '결제 결과를 확인하고 있습니다';
-  return <section className="checkout-recovery" aria-live="polite" aria-label="거래 상태">
-    {result.status === 'SUCCESS' ? <CheckCircle2 /> : result.terminal || error ? <CircleAlert /> : <Loader2 className="spin" />}
-    <div><strong>{title}</strong>{!result.terminal && <p>거래가 확인될 때까지 재결제하지 마세요.</p>}</div>
+      : waitingForDeposit ? '가상계좌가 발급되었습니다 · 입금 대기 중'
+        : result.terminal ? '거래가 종료되었습니다'
+          : result.phase === 'MANUAL_REVIEW' ? '운영팀 확인이 필요한 거래입니다'
+            : result.phase === 'REFUND_RECONCILING' ? '환불 결과를 확인하고 있습니다'
+              : result.phase === 'AWAITING_AUTHENTICATION' ? '결제 인증이 아직 확인되지 않았습니다'
+                : '결제 결과를 확인하고 있습니다';
+  const vaAccount = result.payment?.virtualAccountNumber;
+  return <section className={`checkout-recovery${waitingForDeposit ? ' checkout-recovery--va' : ''}`} aria-live="polite" aria-label="거래 상태">
+    {result.status === 'SUCCESS' ? <CheckCircle2 /> : waitingForDeposit ? <Landmark /> : result.terminal || error ? <CircleAlert /> : <Loader2 className="spin" />}
+    <div>
+      <strong>{title}</strong>
+      {waitingForDeposit && result.payment ? (
+        <div className="va-deposit-box">
+          <span><strong>{result.payment.virtualAccountBank ?? '가상계좌'}</strong> {vaAccount}</span>
+          {result.payment.amount != null && <span> · 입금액 {Number(result.payment.amount).toLocaleString('ko-KR')}원</span>}
+          {result.payment.depositorName && <span> · 입금자 {result.payment.depositorName}</span>}
+          {result.payment.virtualAccountDueDate && (
+            <small> · 입금 기한 {new Date(result.payment.virtualAccountDueDate).toLocaleString('ko-KR')}</small>
+          )}
+          {vaAccount && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(vaAccount);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 2000);
+              }}
+            ><Copy />{copied ? '복사됨' : '계좌 복사'}</button>
+          )}
+        </div>
+      ) : (
+        !result.terminal && <p>거래가 확인될 때까지 재결제하지 마세요.</p>
+      )}
+    </div>
     {!result.terminal && <button className="icon-button" title="거래 상태 새로고침" onClick={() => setRefresh(value => value + 1)}><RefreshCw /></button>}
     {result.terminal && <button className="icon-button" title="거래 상태 닫기" onClick={() => setResult(undefined)}><X /></button>}
   </section>;

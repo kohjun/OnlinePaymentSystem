@@ -1,0 +1,1061 @@
+openapi: 3.1.0
+info:
+  title: Booking Transaction API
+  version: 1.0.0-draft.1
+  summary: 좌석·시간 예약을 선점하고, 사람이 결제하고, 확정하거나 취소하는 API
+  description: |
+    AI 에이전트가 예약을 잡고 사람이 결제하도록 설계한 API다. 설계 근거와 기존 코드와의 연결은
+    [design.md](./design.md)에 있다. 이 파일이 v1 계약의 원본이며 아직 구현되지 않았다.
+
+    **기본 흐름**
+
+    1. `GET /slots`로 예약 가능한 시간을 찾는다.
+    2. `POST /bookings`로 자리를 선점한다. 돈은 움직이지 않는다.
+    3. `POST /bookings/{bookingId}/checkout`으로 결제 링크를 받아 사람에게 보여준다.
+    4. `GET /bookings/{bookingId}`로 결과를 확인한다.
+
+    **공통 규칙**
+
+    - 응답의 `nextAction`이 다음에 누가 무엇을 해야 하는지 알려준다.
+    - `PAYMENT_PROCESSING`은 실패도 성공도 아니다. 새 예약을 만들지 말고 같은 예약을 다시 조회한다.
+    - 요청 본문에 정의되지 않은 필드가 있으면 `VALIDATION_FAILED`로 거절한다.
+    - 응답에는 필드가 추가될 수 있다. 해당 사항이 없는 필드는 `null` 대신 생략한다.
+    - 시각은 오프셋을 포함한 RFC 3339, 금액은 해당 통화의 최소 단위 정수다.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://localhost:8080/api/v1
+    description: 로컬
+security:
+  - apiKey: []
+tags:
+  - name: Slots
+    description: 예약 가능한 시간과 좌석 조회
+  - name: Bookings
+    description: 선점, 결제 링크, 상태 조회, 선점 해제
+  - name: Cancellations
+    description: 결제된 예약의 취소와 환불
+  - name: Catalog
+    description: 사업자 시스템이 예약 상품과 시간을 등록한다. SERVER 키 전용
+
+paths:
+  /slots:
+    get:
+      operationId: listSlots
+      tags: [Slots]
+      summary: 예약 가능한 시간 찾기
+      description: |
+        `startsAt` 오름차순으로 돌려준다. 잔여 수량은 조회 시점의 값이며 보장되지 않는다.
+        자리는 `POST /bookings`가 성공해야 확보된다. 필요한 권한은 `slots:read`.
+      parameters:
+        - name: offeringId
+          in: query
+          description: 특정 예약 상품으로 한정한다.
+          schema: { $ref: '#/components/schemas/ExternalId' }
+        - name: q
+          in: query
+          description: 예약 상품 이름 검색어
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: from
+          in: query
+          description: 이 시각 이후에 시작하는 시간. 생략하면 현재 시각이다.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: 이 시각 이전에 시작하는 시간. `from`에서 최대 90일이며 생략하면 30일이다.
+          schema: { type: string, format: date-time }
+        - name: minAvailable
+          in: query
+          description: 잔여 수량이 이 값 이상인 시간만. 인원수를 넣으면 된다.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 1 }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 조건에 맞는 시간 목록. 결과가 없으면 빈 배열이다.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SlotPage' }
+              examples:
+                pottery:
+                  summary: 토요일 도자기 클래스
+                  value:
+                    items:
+                      - slotId: pottery-20270109-1400
+                        offeringId: pottery-basic
+                        title: 도자기 원데이 클래스
+                        startsAt: '2027-01-09T14:00:00+09:00'
+                        endsAt: '2027-01-09T16:00:00+09:00'
+                        timeZone: Asia/Seoul
+                        status: OPEN
+                        seating: GENERAL
+                        unitPrice: { amount: 35000, currency: KRW }
+                        availableQuantity: 6
+                        maxQuantityPerBooking: 4
+                        salesEndAt: '2027-01-09T12:00:00+09:00'
+                        refundableUntil: '2027-01-08T14:00:00+09:00'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /slots/{slotId}:
+    parameters:
+      - $ref: '#/components/parameters/SlotId'
+    get:
+      operationId: getSlot
+      tags: [Slots]
+      summary: 시간 하나 조회
+      description: 필요한 권한은 `slots:read`.
+      responses:
+        '200':
+          description: 예약 시간
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Slot' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/SlotNotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    put:
+      operationId: putSlot
+      tags: [Catalog]
+      summary: 시간 등록 또는 교체
+      description: |
+        사업자가 정한 `slotId`로 등록하거나 전체를 교체한다. 같은 내용을 여러 번 보내도 결과가 같다.
+
+        진행 중이거나 확정된 예약이 있으면 시작·종료 시각, 좌석 방식, 이미 잡힌 좌석은 바꿀 수 없고,
+        정원을 이미 잡힌 수량보다 줄일 수도 없다(`SLOT_HAS_BOOKINGS`). 가격과 취소 기한을 바꾸면
+        새 예약부터 적용된다. 필요한 권한은 `catalog:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SlotInput' }
+      responses:
+        '200':
+          description: 교체됨
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Slot' }
+        '201':
+          description: 새로 등록됨
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Slot' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/OfferingNotFound' }
+        '409':
+          description: 기존 예약과 충돌하는 변경 (`SLOT_HAS_BOOKINGS`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /slots/{slotId}/units:
+    parameters:
+      - $ref: '#/components/parameters/SlotId'
+    get:
+      operationId: listSlotUnits
+      tags: [Slots]
+      summary: 좌석별 상태 조회
+      description: |
+        `seating`이 `ASSIGNED`인 시간의 좌석 목록이다. `GENERAL`이면 빈 배열을 돌려준다.
+        필요한 권한은 `slots:read`.
+      responses:
+        '200':
+          description: 좌석 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Unit' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/SlotNotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /offerings/{offeringId}:
+    parameters:
+      - name: offeringId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ExternalId' }
+    put:
+      operationId: putOffering
+      tags: [Catalog]
+      summary: 예약 상품 등록 또는 교체
+      description: 클래스, 공연 같은 예약 상품이다. 시간은 `putSlot`으로 등록한다. 필요한 권한은 `catalog:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OfferingInput' }
+      responses:
+        '200':
+          description: 교체됨
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Offering' }
+        '201':
+          description: 새로 등록됨
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Offering' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /bookings:
+    post:
+      operationId: createBooking
+      tags: [Bookings]
+      summary: 자리 선점
+      description: |
+        자리를 `expiresAt`까지 선점하고 가격을 고정한다. 결제는 일어나지 않는다. 기한은 연장되지 않는다.
+
+        같은 고객은 같은 시간에 진행 중인 예약을 하나만 가질 수 있다. 이미 있으면
+        `DUPLICATE_ACTIVE_BOOKING`과 함께 `existingBookingId`를 돌려준다.
+        필요한 권한은 `bookings:write`.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: |
+            요청마다 새로 만드는 고유 값(UUID 권장). 응답을 못 받았으면 같은 키와 같은 본문으로 다시 보낸다.
+            최초 응답을 24시간 보관해 그대로 돌려주며, 이때 `Idempotency-Replayed: true`가 붙는다.
+          schema: { type: string, minLength: 8, maxLength: 128, pattern: '^[A-Za-z0-9_.:-]+$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateBookingRequest' }
+            examples:
+              general:
+                summary: 정원제 클래스 2명
+                value:
+                  slotId: pottery-20270109-1400
+                  quantity: 2
+                  customer: { reference: member-8812 }
+                  expectedTotal: { amount: 70000, currency: KRW }
+              assigned:
+                summary: 지정 좌석 2석
+                value:
+                  slotId: concert-20270115-1900
+                  quantity: 2
+                  unitIds: [A-1, A-2]
+                  customer: { reference: member-8812 }
+                  holdMinutes: 15
+      responses:
+        '201':
+          description: 선점됨. 같은 키로 다시 보낸 요청에도 201과 최초 응답을 돌려준다.
+          headers:
+            Location:
+              description: 예약 조회 경로
+              schema: { type: string, format: uri-reference }
+            Idempotency-Replayed:
+              description: 보관된 최초 응답이면 `true`
+              schema: { type: boolean }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Booking' }
+              examples:
+                held:
+                  value:
+                    bookingId: bkg_01JH2M8Q4T7V9X3C5D6E8F0G1H
+                    status: HELD
+                    slot:
+                      slotId: pottery-20270109-1400
+                      offeringId: pottery-basic
+                      title: 도자기 원데이 클래스
+                      startsAt: '2027-01-09T14:00:00+09:00'
+                      endsAt: '2027-01-09T16:00:00+09:00'
+                    quantity: 2
+                    totalPrice: { amount: 70000, currency: KRW }
+                    customer: { reference: member-8812 }
+                    refundableUntil: '2027-01-08T14:00:00+09:00'
+                    expiresAt: '2027-01-05T10:10:00+09:00'
+                    nextAction:
+                      type: CREATE_CHECKOUT
+                      actor: AGENT
+                      message: 결제 링크를 만들어 고객에게 보여주세요.
+                    createdAt: '2027-01-05T10:00:00+09:00'
+                    updatedAt: '2027-01-05T10:00:00+09:00'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/SlotNotFound' }
+        '409':
+          description: |
+            자리를 잡을 수 없음. `SOLD_OUT`, `UNITS_UNAVAILABLE`, `SLOT_NOT_OPEN`, `PRICE_CHANGED`,
+            `DUPLICATE_ACTIVE_BOOKING`, `ACTIVE_BOOKING_LIMIT`, `IDEMPOTENCY_KEY_CONFLICT`,
+            `IDEMPOTENCY_IN_PROGRESS` 중 하나다.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                soldOut:
+                  value:
+                    type: https://api.everysale.local/problems/sold_out
+                    title: Conflict
+                    status: 409
+                    code: SOLD_OUT
+                    detail: 남은 자리가 1개라 2개를 예약할 수 없습니다.
+                    retryable: false
+                    correlationId: 5c1d0a52-7f0e-4c55-9b0a-2f4f1f0b8a11
+                    availableQuantity: 1
+                    nextAction:
+                      type: START_OVER
+                      actor: AGENT
+                      message: 수량을 줄이거나 다른 시간을 찾으세요.
+                duplicate:
+                  value:
+                    type: https://api.everysale.local/problems/duplicate_active_booking
+                    title: Conflict
+                    status: 409
+                    code: DUPLICATE_ACTIVE_BOOKING
+                    detail: 이 고객은 같은 시간에 진행 중인 예약이 있습니다.
+                    retryable: false
+                    correlationId: 0f5c4a2e-91c3-4a67-8a54-6b0c0d8e7f22
+                    existingBookingId: bkg_01JH2M8Q4T7V9X3C5D6E8F0G1H
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    get:
+      operationId: listBookings
+      tags: [Bookings]
+      summary: 예약 목록
+      description: |
+        `createdAt` 내림차순. AGENT 키는 자기가 만든 예약만 볼 수 있다. 필요한 권한은 `bookings:read`.
+      parameters:
+        - name: customerReference
+          in: query
+          schema: { $ref: '#/components/schemas/CustomerReference' }
+        - name: slotId
+          in: query
+          schema: { $ref: '#/components/schemas/ExternalId' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/BookingStatus' }
+        - name: cancellationStatus
+          in: query
+          description: 예를 들어 `AWAITING_APPROVAL`이면 사업자가 승인할 취소 요청만 모은다.
+          schema: { $ref: '#/components/schemas/CancellationStatus' }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 예약 목록
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookingPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /bookings/{bookingId}:
+    parameters:
+      - $ref: '#/components/parameters/BookingId'
+    get:
+      operationId: getBooking
+      tags: [Bookings]
+      summary: 예약 상태 조회
+      description: |
+        `pollAfterSeconds`가 있으면 그 시간 뒤에 다시 조회한다. 없으면 상태가 저절로 바뀌지 않는다.
+        필요한 권한은 `bookings:read`.
+      responses:
+        '200':
+          description: 예약
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Booking' }
+              examples:
+                confirmed:
+                  value:
+                    bookingId: bkg_01JH2M8Q4T7V9X3C5D6E8F0G1H
+                    status: CONFIRMED
+                    slot:
+                      slotId: pottery-20270109-1400
+                      offeringId: pottery-basic
+                      title: 도자기 원데이 클래스
+                      startsAt: '2027-01-09T14:00:00+09:00'
+                      endsAt: '2027-01-09T16:00:00+09:00'
+                    quantity: 2
+                    totalPrice: { amount: 70000, currency: KRW }
+                    customer: { reference: member-8812 }
+                    refundableUntil: '2027-01-08T14:00:00+09:00'
+                    nextAction: { type: NONE, actor: NOBODY, message: 예약이 확정됐습니다. }
+                    createdAt: '2027-01-05T10:00:00+09:00'
+                    updatedAt: '2027-01-05T10:04:12+09:00'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/BookingNotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /bookings/{bookingId}/checkout:
+    parameters:
+      - $ref: '#/components/parameters/BookingId'
+    post:
+      operationId: createCheckout
+      tags: [Bookings]
+      summary: 결제 링크 만들기
+      description: |
+        사람이 열어 결제할 `checkout.url`을 만든다. 이 호출로 결제가 되지는 않는다. 링크는 예약의
+        `expiresAt`에 함께 만료된다. 이미 링크가 있으면 같은 링크를 돌려주므로 다시 불러도 안전하다.
+        필요한 권한은 `bookings:write`.
+      responses:
+        '200':
+          description: 결제 대기 중인 예약
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Booking' }
+              examples:
+                awaitingPayment:
+                  value:
+                    bookingId: bkg_01JH2M8Q4T7V9X3C5D6E8F0G1H
+                    status: AWAITING_PAYMENT
+                    slot:
+                      slotId: pottery-20270109-1400
+                      offeringId: pottery-basic
+                      title: 도자기 원데이 클래스
+                      startsAt: '2027-01-09T14:00:00+09:00'
+                      endsAt: '2027-01-09T16:00:00+09:00'
+                    quantity: 2
+                    totalPrice: { amount: 70000, currency: KRW }
+                    customer: { reference: member-8812 }
+                    refundableUntil: '2027-01-08T14:00:00+09:00'
+                    expiresAt: '2027-01-05T10:10:00+09:00'
+                    checkout:
+                      url: http://localhost:8080/pay/Zk3vQx8Jr1mT5nB7cW9yL2dF4gH6sA0p
+                    nextAction:
+                      type: PAY
+                      actor: CUSTOMER
+                      message: 고객이 10시 10분까지 결제 링크에서 직접 결제해야 합니다.
+                    pollAfterSeconds: 15
+                    createdAt: '2027-01-05T10:00:00+09:00'
+                    updatedAt: '2027-01-05T10:00:30+09:00'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/BookingNotFound' }
+        '409': { $ref: '#/components/responses/InvalidBookingState' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /bookings/{bookingId}/release:
+    parameters:
+      - $ref: '#/components/parameters/BookingId'
+    post:
+      operationId: releaseBooking
+      tags: [Bookings]
+      summary: 결제 전 선점 해제
+      description: |
+        `HELD`와 `AWAITING_PAYMENT`에서만 가능하며 돈은 움직이지 않는다. 이미 해제됐거나 만료된 예약은
+        현재 상태를 그대로 돌려준다. 결제가 시작됐거나 확정된 예약은 `INVALID_BOOKING_STATE`로 거절한다.
+        필요한 권한은 `bookings:write`.
+      responses:
+        '200':
+          description: 해제된 예약
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Booking' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/BookingNotFound' }
+        '409': { $ref: '#/components/responses/InvalidBookingState' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /bookings/{bookingId}/cancellation:
+    parameters:
+      - $ref: '#/components/parameters/BookingId'
+    post:
+      operationId: requestCancellation
+      tags: [Cancellations]
+      summary: 확정된 예약의 취소와 환불 요청
+      description: |
+        `CONFIRMED` 예약을 전액 환불로 취소한다. v1은 부분 환불을 지원하지 않는다.
+
+        - `cancellations:approve` 권한이 없는 키(모든 AGENT 키)의 요청은 `AWAITING_APPROVAL`이 되고
+          사업자가 승인해야 환불된다.
+        - `cancellations:approve` 권한이 있는 키의 요청은 바로 환불을 시작하며 `refundableUntil`이
+          지나도 가능하다. 그 밖의 키는 기한이 지나면 `CANCELLATION_WINDOW_CLOSED`를 받는다.
+        - 이미 진행 중이거나 완료된 취소가 있으면 새로 만들지 않고 그 상태를 돌려준다. `REJECTED`나
+          `FAILED` 뒤에는 다시 요청할 수 있다.
+
+        필요한 권한은 `cancellations:request` 또는 `cancellations:approve`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CancellationRequest' }
+            examples:
+              request:
+                value:
+                  expectedRefund: { amount: 70000, currency: KRW }
+                  reason: 일정이 바뀌어 참석할 수 없음
+      responses:
+        '200': { $ref: '#/components/responses/CancellationSettled' }
+        '202': { $ref: '#/components/responses/CancellationAccepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/BookingNotFound' }
+        '409':
+          description: |
+            취소할 수 없음. `INVALID_BOOKING_STATE`, `CANCELLATION_WINDOW_CLOSED`,
+            `REFUND_AMOUNT_CHANGED` 중 하나다.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /bookings/{bookingId}/cancellation/approve:
+    parameters:
+      - $ref: '#/components/parameters/BookingId'
+    post:
+      operationId: approveCancellation
+      tags: [Cancellations]
+      summary: 취소 요청 승인
+      description: |
+        `AWAITING_APPROVAL` 요청을 승인하고 환불을 시작한다. 이미 승인된 요청은 현재 상태를 돌려준다.
+        필요한 권한은 `cancellations:approve`이며 AGENT 키에는 줄 수 없다.
+      responses:
+        '200': { $ref: '#/components/responses/CancellationSettled' }
+        '202': { $ref: '#/components/responses/CancellationAccepted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/BookingNotFound' }
+        '409': { $ref: '#/components/responses/InvalidBookingState' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /bookings/{bookingId}/cancellation/reject:
+    parameters:
+      - $ref: '#/components/parameters/BookingId'
+    post:
+      operationId: rejectCancellation
+      tags: [Cancellations]
+      summary: 취소 요청 거절
+      description: |
+        예약은 `CONFIRMED`로 유지된다. 이미 거절된 요청은 현재 상태를 돌려준다.
+        필요한 권한은 `cancellations:approve`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: 고객에게 전달할 수 있는 거절 사유
+      responses:
+        '200': { $ref: '#/components/responses/CancellationSettled' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/BookingNotFound' }
+        '409': { $ref: '#/components/responses/InvalidBookingState' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: API key
+      description: |
+        `Authorization: Bearer <키>`. 키마다 종류(`SERVER` 또는 `AGENT`)와 권한이 정해져 있고 고객사도
+        키에서만 결정된다. 권한은 `slots:read`, `catalog:write`, `bookings:read`, `bookings:write`,
+        `cancellations:request`, `cancellations:approve`이며 AGENT 키에는 `catalog:write`와
+        `cancellations:approve`를 줄 수 없다.
+
+  parameters:
+    SlotId:
+      name: slotId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ExternalId' }
+    BookingId:
+      name: bookingId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/BookingId' }
+    Cursor:
+      name: cursor
+      in: query
+      description: 이전 응답의 `nextCursor`. 다른 조건은 그대로 보낸다.
+      schema: { type: string, maxLength: 512 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+
+  responses:
+    CancellationSettled:
+      description: 처리가 끝난 취소. `cancellation.status`는 `COMPLETED`, `FAILED`, `REJECTED` 중 하나다.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Booking' }
+    CancellationAccepted:
+      description: 접수됨. `cancellation.status`는 `AWAITING_APPROVAL` 또는 `PROCESSING`이며 아직 환불되지 않았다.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Booking' }
+          examples:
+            awaitingApproval:
+              value:
+                bookingId: bkg_01JH2M8Q4T7V9X3C5D6E8F0G1H
+                status: CONFIRMED
+                slot:
+                  slotId: pottery-20270109-1400
+                  offeringId: pottery-basic
+                  title: 도자기 원데이 클래스
+                  startsAt: '2027-01-09T14:00:00+09:00'
+                  endsAt: '2027-01-09T16:00:00+09:00'
+                quantity: 2
+                totalPrice: { amount: 70000, currency: KRW }
+                customer: { reference: member-8812 }
+                refundableUntil: '2027-01-08T14:00:00+09:00'
+                cancellation:
+                  status: AWAITING_APPROVAL
+                  refund: { amount: 70000, currency: KRW }
+                  reason: 일정이 바뀌어 참석할 수 없음
+                  requestedAt: '2027-01-06T09:00:00+09:00'
+                nextAction:
+                  type: WAIT
+                  actor: MERCHANT
+                  message: 사업자가 취소를 승인하면 환불됩니다. 아직 환불된 것이 아닙니다.
+                pollAfterSeconds: 300
+                createdAt: '2027-01-05T10:00:00+09:00'
+                updatedAt: '2027-01-06T09:00:00+09:00'
+    BadRequest:
+      description: '`VALIDATION_FAILED`, `MALFORMED_REQUEST_BODY`, `IDEMPOTENCY_KEY_REQUIRED` 중 하나'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: 키가 없거나 유효하지 않음 (`AUTHENTICATION_REQUIRED`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: 키에 필요한 권한이 없음 (`ACCESS_DENIED`). `requiredScope`를 함께 돌려준다.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    SlotNotFound:
+      description: 시간을 찾을 수 없음 (`SLOT_NOT_FOUND`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    OfferingNotFound:
+      description: 예약 상품을 찾을 수 없음 (`OFFERING_NOT_FOUND`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    BookingNotFound:
+      description: 예약이 없거나 이 키로 볼 수 없음 (`BOOKING_NOT_FOUND`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    InvalidBookingState:
+      description: 현재 상태에서 할 수 없음 (`INVALID_BOOKING_STATE` 또는 `BOOKING_EXPIRED`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    RateLimited:
+      description: 호출 한도 초과 (`RATE_LIMITED`)
+      headers:
+        Retry-After:
+          description: 다시 시도하기까지 기다릴 초
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    InternalError:
+      description: 예기치 않은 오류 (`INTERNAL_ERROR`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unavailable:
+      description: |
+        일시적으로 처리할 수 없음 (`RESERVATION_INFRASTRUCTURE_UNAVAILABLE`, `DATABASE_UNAVAILABLE`,
+        `PAYMENT_NOT_CONFIGURED`)
+      headers:
+        Retry-After:
+          description: 다시 시도하기까지 기다릴 초. `retryable`이 `true`일 때만 있다.
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    ExternalId:
+      type: string
+      description: 사업자가 정하는 식별자
+      pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'
+    BookingId:
+      type: string
+      pattern: '^bkg_[0-9A-Z]{26}$'
+    CustomerReference:
+      type: string
+      description: |
+        예약하는 사람을 가리키는 안정적인 식별자. 회원 번호 같은 값을 쓰고 같은 사람에게는 항상 같은 값을
+        보낸다. 이름, 전화번호, 이메일은 넣지 않는다.
+      pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'
+    Money:
+      type: object
+      additionalProperties: false
+      required: [amount, currency]
+      properties:
+        amount:
+          type: integer
+          minimum: 0
+          description: 최소 단위 정수. 원화는 1이 1원이다.
+        currency:
+          type: string
+          enum: [KRW]
+
+    OfferingInput:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 2000 }
+    Offering:
+      type: object
+      required: [offeringId, title]
+      properties:
+        offeringId: { $ref: '#/components/schemas/ExternalId' }
+        title: { type: string }
+        description: { type: string }
+
+    SlotInput:
+      type: object
+      additionalProperties: false
+      required: [offeringId, startsAt, endsAt, timeZone, seating, unitPrice]
+      properties:
+        offeringId: { $ref: '#/components/schemas/ExternalId' }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        timeZone: { type: string, description: IANA 시간대, examples: [Asia/Seoul] }
+        status: { type: string, enum: [OPEN, CLOSED], default: OPEN }
+        seating:
+          type: string
+          enum: [GENERAL, ASSIGNED]
+          description: '`GENERAL`이면 `capacity`가, `ASSIGNED`면 `units`가 필요하다.'
+        capacity: { type: integer, minimum: 1, maximum: 10000 }
+        units:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required: [unitId, label]
+            properties:
+              unitId: { $ref: '#/components/schemas/ExternalId' }
+              label: { type: string, minLength: 1, maxLength: 50 }
+        unitPrice: { $ref: '#/components/schemas/Money' }
+        maxQuantityPerBooking: { type: integer, minimum: 1, maximum: 100, default: 4 }
+        salesEndAt: { type: string, format: date-time, description: 생략하면 `startsAt`이다. }
+        refundableUntil:
+          type: string
+          format: date-time
+          description: 이 시각까지 전액 환불로 취소할 수 있다. 생략하면 고객 취소를 받지 않는다.
+    Slot:
+      type: object
+      required: [slotId, offeringId, title, startsAt, endsAt, timeZone, status, seating, unitPrice, availableQuantity, maxQuantityPerBooking, salesEndAt]
+      properties:
+        slotId: { $ref: '#/components/schemas/ExternalId' }
+        offeringId: { $ref: '#/components/schemas/ExternalId' }
+        title: { type: string, description: 예약 상품 이름 }
+        startsAt: { type: string, format: date-time, description: '`timeZone`의 오프셋으로 표시한다.' }
+        endsAt: { type: string, format: date-time }
+        timeZone: { type: string }
+        status:
+          type: string
+          enum: [OPEN, CLOSED]
+          description: '`salesEndAt`이 지나면 `CLOSED`다. 매진은 `availableQuantity`가 0인 것으로 구분한다.'
+        seating: { type: string, enum: [GENERAL, ASSIGNED] }
+        unitPrice: { $ref: '#/components/schemas/Money' }
+        availableQuantity: { type: integer, minimum: 0 }
+        maxQuantityPerBooking: { type: integer, minimum: 1 }
+        salesEndAt: { type: string, format: date-time }
+        refundableUntil: { type: string, format: date-time }
+    SlotPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Slot' }
+        nextCursor: { type: string, description: 다음 페이지가 있을 때만 있다. }
+    Unit:
+      type: object
+      required: [unitId, label, status]
+      properties:
+        unitId: { $ref: '#/components/schemas/ExternalId' }
+        label: { type: string }
+        status: { type: string, enum: [AVAILABLE, HELD, SOLD] }
+
+    CreateBookingRequest:
+      type: object
+      additionalProperties: false
+      required: [slotId, quantity, customer]
+      properties:
+        slotId: { $ref: '#/components/schemas/ExternalId' }
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: 인원 또는 좌석 수. 시간의 `maxQuantityPerBooking`을 넘을 수 없다.
+        unitIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/ExternalId' }
+          description: '`ASSIGNED`일 때 필수이며 개수가 `quantity`와 같아야 한다. 전부 잡히거나 하나도 잡히지 않는다.'
+        customer:
+          type: object
+          additionalProperties: false
+          required: [reference]
+          properties:
+            reference: { $ref: '#/components/schemas/CustomerReference' }
+        expectedTotal:
+          description: 고객에게 안내한 총액. 실제 가격과 다르면 선점하지 않고 `PRICE_CHANGED`로 거절한다.
+          $ref: '#/components/schemas/Money'
+        holdMinutes:
+          type: integer
+          minimum: 5
+          maximum: 30
+          default: 10
+          description: 선점 시간. 결제까지 이 안에 끝나야 하며 나중에 늘릴 수 없다.
+    BookingStatus:
+      type: string
+      enum: [HELD, AWAITING_PAYMENT, PAYMENT_PROCESSING, CONFIRMED, PAYMENT_FAILED, EXPIRED, RELEASED, CANCELLED]
+      description: |
+        - `HELD`: 선점됨, 결제 링크 없음
+        - `AWAITING_PAYMENT`: 결제 링크를 만들었고 사람의 결제를 기다림
+        - `PAYMENT_PROCESSING`: 결제 결과를 확인하는 중. 만료되지 않는다.
+        - `CONFIRMED`: 결제 완료, 예약 확정
+        - `PAYMENT_FAILED`: 결제가 완료되지 않아 자리를 반환함. 승인된 금액이 있었다면 환불까지 끝난 뒤에 이 상태가 된다.
+        - `EXPIRED`: 기한 안에 결제하지 않아 자리를 반환함
+        - `RELEASED`: 결제 전에 선점을 해제함
+        - `CANCELLED`: 확정 뒤 취소되고 환불이 끝남
+    Booking:
+      type: object
+      required: [bookingId, status, slot, quantity, totalPrice, customer, nextAction, createdAt, updatedAt]
+      properties:
+        bookingId: { $ref: '#/components/schemas/BookingId' }
+        status: { $ref: '#/components/schemas/BookingStatus' }
+        slot:
+          type: object
+          required: [slotId, offeringId, title, startsAt, endsAt]
+          properties:
+            slotId: { $ref: '#/components/schemas/ExternalId' }
+            offeringId: { $ref: '#/components/schemas/ExternalId' }
+            title: { type: string }
+            startsAt: { type: string, format: date-time }
+            endsAt: { type: string, format: date-time }
+        quantity: { type: integer, minimum: 1 }
+        units:
+          type: array
+          description: 지정 좌석 예약에만 있다.
+          items:
+            type: object
+            required: [unitId, label]
+            properties:
+              unitId: { $ref: '#/components/schemas/ExternalId' }
+              label: { type: string }
+        totalPrice:
+          description: 선점할 때 고정된 총액
+          $ref: '#/components/schemas/Money'
+        customer:
+          type: object
+          required: [reference]
+          properties:
+            reference: { $ref: '#/components/schemas/CustomerReference' }
+            name: { type: string, description: 결제 페이지에서 고객이 입력한 이름. SERVER 키에만 보인다. }
+            phone: { type: string, description: 결제 페이지에서 고객이 입력한 연락처. SERVER 키에만 보인다. }
+        refundableUntil:
+          type: string
+          format: date-time
+          description: 선점할 때 고정된 취소 기한. 없으면 고객이 취소할 수 없는 예약이다.
+        expiresAt:
+          type: string
+          format: date-time
+          description: '`HELD`와 `AWAITING_PAYMENT`에만 있다.'
+        checkout:
+          type: object
+          description: '`AWAITING_PAYMENT`에만 있다.'
+          required: [url]
+          properties:
+            url:
+              type: string
+              format: uri
+              description: 사람이 직접 열어야 하는 결제 페이지. 예약 당사자에게만 전달한다.
+        cancellation: { $ref: '#/components/schemas/Cancellation' }
+        nextAction: { $ref: '#/components/schemas/NextAction' }
+        pollAfterSeconds:
+          type: integer
+          minimum: 1
+          description: 상태가 저절로 바뀔 수 있을 때만 있다. 이보다 자주 조회하지 않는다.
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    BookingPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Booking' }
+        nextCursor: { type: string }
+
+    CancellationRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRefund]
+      properties:
+        expectedRefund:
+          description: 고객에게 안내한 환불액. 실제 환불액과 다르면 `REFUND_AMOUNT_CHANGED`로 거절한다.
+          $ref: '#/components/schemas/Money'
+        reason: { type: string, minLength: 1, maxLength: 200 }
+    CancellationStatus:
+      type: string
+      enum: [AWAITING_APPROVAL, PROCESSING, COMPLETED, REJECTED, FAILED]
+      description: |
+        - `AWAITING_APPROVAL`: 사업자 승인 대기. 환불되지 않았다.
+        - `PROCESSING`: 환불을 요청했거나 결과를 확인하는 중
+        - `COMPLETED`: 환불 완료. 예약은 `CANCELLED`가 된다.
+        - `REJECTED`: 사업자가 거절함. 예약은 유효하다.
+        - `FAILED`: 결제사가 환불을 거절함. 예약은 유효하다.
+    Cancellation:
+      type: object
+      required: [status, refund, requestedAt]
+      properties:
+        status: { $ref: '#/components/schemas/CancellationStatus' }
+        refund: { $ref: '#/components/schemas/Money' }
+        reason: { type: string }
+        rejectionReason: { type: string }
+        requestedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+
+    NextAction:
+      type: object
+      required: [type, actor, message]
+      properties:
+        type:
+          type: string
+          enum: [CREATE_CHECKOUT, PAY, WAIT, START_OVER, CONTACT_MERCHANT, NONE]
+        actor:
+          type: string
+          enum: [AGENT, CUSTOMER, MERCHANT, SYSTEM, NOBODY]
+          description: 다음 행동을 해야 하는 쪽
+        message:
+          type: string
+          description: 사람에게 그대로 전달할 수 있는 한국어 안내
+
+    ErrorCode:
+      type: string
+      enum:
+        - VALIDATION_FAILED
+        - MALFORMED_REQUEST_BODY
+        - IDEMPOTENCY_KEY_REQUIRED
+        - AUTHENTICATION_REQUIRED
+        - ACCESS_DENIED
+        - OFFERING_NOT_FOUND
+        - SLOT_NOT_FOUND
+        - BOOKING_NOT_FOUND
+        - SOLD_OUT
+        - UNITS_UNAVAILABLE
+        - SLOT_NOT_OPEN
+        - PRICE_CHANGED
+        - DUPLICATE_ACTIVE_BOOKING
+        - ACTIVE_BOOKING_LIMIT
+        - IDEMPOTENCY_KEY_CONFLICT
+        - IDEMPOTENCY_IN_PROGRESS
+        - BOOKING_EXPIRED
+        - INVALID_BOOKING_STATE
+        - CANCELLATION_WINDOW_CLOSED
+        - REFUND_AMOUNT_CHANGED
+        - SLOT_HAS_BOOKINGS
+        - RATE_LIMITED
+        - INTERNAL_ERROR
+        - RESERVATION_INFRASTRUCTURE_UNAVAILABLE
+        - DATABASE_UNAVAILABLE
+        - PAYMENT_NOT_CONFIGURED
+    Problem:
+      type: object
+      description: RFC 9457 문제 응답. 프로그램은 `code`와 `retryable`로 판단하고 `detail`을 해석하지 않는다.
+      required: [type, title, status, code, detail, retryable, correlationId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        code: { $ref: '#/components/schemas/ErrorCode' }
+        detail: { type: string }
+        retryable:
+          type: boolean
+          description: |
+            `true`면 같은 요청(같은 멱등키 포함)을 그대로 다시 보내도 안전하고 성공할 수 있다.
+            `false`면 요청이나 상황을 바꾸지 않는 한 결과가 같다.
+        correlationId: { type: string }
+        nextAction: { $ref: '#/components/schemas/NextAction' }
+        errors:
+          type: object
+          description: '`VALIDATION_FAILED`일 때 필드별 사유'
+          additionalProperties: { type: string }
+        requiredScope: { type: string }
+        availableQuantity: { type: integer, minimum: 0, description: '`SOLD_OUT`일 때 남은 수량' }
+        unavailableUnitIds:
+          type: array
+          description: '`UNITS_UNAVAILABLE`일 때 잡을 수 없는 좌석'
+          items: { $ref: '#/components/schemas/ExternalId' }
+        actualTotal:
+          description: '`PRICE_CHANGED`일 때 실제 총액'
+          $ref: '#/components/schemas/Money'
+        actualRefund:
+          description: '`REFUND_AMOUNT_CHANGED`일 때 실제 환불액'
+          $ref: '#/components/schemas/Money'
+        existingBookingId:
+          description: '`DUPLICATE_ACTIVE_BOOKING`일 때 기존 예약. 이 키로 볼 수 있는 예약일 때만 있다.'
+          $ref: '#/components/schemas/BookingId'
+        bookingStatus: { $ref: '#/components/schemas/BookingStatus' }

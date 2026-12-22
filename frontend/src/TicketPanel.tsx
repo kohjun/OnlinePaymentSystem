@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Clock3, Loader2, LockKeyhole, Ticket, Users } from 'lucide-react';
 import { api } from './api';
-import type { MarketplaceEvent, QueueStatus, TicketSeatMap } from './types';
+import type { MarketplaceEvent, PaymentMethodChoice, QueueStatus, TicketSeatMap } from './types';
 
 interface Props {
   event: MarketplaceEvent;
   checkoutBusy: boolean;
-  checkout: (seatId: string) => Promise<void>;
+  virtualAccountEnabled?: boolean;
+  checkout: (seatId: string, paymentMethod?: PaymentMethodChoice) => Promise<void>;
   notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
-export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
+export function TicketPanel({ event, checkoutBusy, virtualAccountEnabled = false, checkout, notify }: Props) {
   const [queue, setQueue] = useState<QueueStatus>();
   const [seatMap, setSeatMap] = useState<TicketSeatMap>();
   const [selectedSeatId, setSelectedSeatId] = useState<string>();
+  const [selectedMethod, setPaymentMethod] = useState<PaymentMethodChoice>('CREDIT_CARD');
+  const paymentMethod = !virtualAccountEnabled && selectedMethod === 'VIRTUAL_ACCOUNT' ? 'CREDIT_CARD' : selectedMethod;
   const [seatBusy, setSeatBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
 
@@ -38,7 +41,8 @@ export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
           const latest = await api.ticketSeats(event.saleEventId);
           if (disposed) return;
           setSeatMap(latest);
-          const owned = latest.seats.find(seat => seat.status === 'HELD' && seat.ownedByCurrentUser);
+          // 만료 시각이 없는 내 좌석은 이미 결제 확인 중이다. 이 좌석을 고르면 다른 좌석도 살 수 없게 된다.
+          const owned = latest.seats.find(seat => seat.status === 'HELD' && seat.ownedByCurrentUser && seat.holdExpiresAt);
           setSelectedSeatId(owned?.seatId);
         }
         errorReported = false;
@@ -111,8 +115,8 @@ export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
         return <button key={seat.seatId} type="button" role="gridcell"
           className={`seat seat--${seat.status.toLowerCase()}${selected ? ' seat--selected' : ''}`}
           disabled={disabled || seatBusy || checkoutBusy}
-          aria-label={`${seat.label}, ${seatStatusLabel(seat.status, selected)}`}
-          title={`${seat.label} · ${seatStatusLabel(seat.status, selected)}`}
+          aria-label={`${seat.label}, ${seatStatusLabel(seat.status, selected, seat.ownedByCurrentUser)}`}
+          title={`${seat.label} · ${seatStatusLabel(seat.status, selected, seat.ownedByCurrentUser)}`}
           onClick={() => void selectSeat(seat.seatId)}>{seat.rowLabel}{seat.seatNumber}</button>;
       })}
     </div>
@@ -126,17 +130,34 @@ export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
       <div><CheckCircle2 /><div><span>선택 좌석</span><strong>{selectedSeat.label}</strong></div></div>
       <span className="hold-timer"><Clock3 />{formatHoldTime(holdRemaining)}</span>
     </div>}
+    <div className="payment-method-picker" role="group" aria-label="결제 수단 선택">
+      {([
+        ['CREDIT_CARD', '신용·체크카드'],
+        ['BANK_TRANSFER', '계좌이체'],
+        ['VIRTUAL_ACCOUNT', '가상계좌'],
+        ['TOSS_PAY', '토스페이'],
+      ] as [PaymentMethodChoice, string][]).filter(([method]) => virtualAccountEnabled || method !== 'VIRTUAL_ACCOUNT').map(([method, label]) => (
+        <button
+          key={method}
+          type="button"
+          className={`chip-button${paymentMethod === method ? ' is-selected' : ''}`}
+          aria-pressed={paymentMethod === method}
+          onClick={() => setPaymentMethod(method)}
+          disabled={checkoutBusy}
+        >{label}</button>
+      ))}
+    </div>
     <button className="primary-button" disabled={!selectedSeat || seatBusy || checkoutBusy || holdRemaining === 0}
-      onClick={() => selectedSeat && void checkout(selectedSeat.seatId)}>
+      onClick={() => selectedSeat && void checkout(selectedSeat.seatId, paymentMethod)}>
       {checkoutBusy ? <Loader2 className="spin" /> : <LockKeyhole />} 선택 좌석 Toss 결제
     </button>
   </div>;
 }
 
-function seatStatusLabel(status: string, selected: boolean) {
+function seatStatusLabel(status: string, selected: boolean, owned: boolean) {
   if (selected) return '내가 선점한 좌석';
   if (status === 'AVAILABLE') return '선택 가능';
-  if (status === 'HELD') return '다른 고객이 선점 중';
+  if (status === 'HELD') return owned ? '내 결제 확인 중' : '다른 고객이 선점 중';
   return '예매 완료';
 }
 

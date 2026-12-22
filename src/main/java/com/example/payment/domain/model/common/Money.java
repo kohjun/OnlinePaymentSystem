@@ -1,5 +1,6 @@
 package com.example.payment.domain.model.common;
 
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -10,6 +11,7 @@ import java.math.RoundingMode;
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
+@JsonPropertyOrder({"amount", "currency", "zero", "positive"})
 public class Money {
     private BigDecimal amount;
     private String currency;

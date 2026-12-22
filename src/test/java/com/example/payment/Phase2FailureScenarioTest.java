@@ -60,6 +60,7 @@ class Phase2FailureScenarioTest extends TestcontainersIntegrationSupport {
     @MockitoBean
     private MockPaymentGateway mockPaymentGateway;
     @Autowired private com.example.payment.domain.repository.PaymentRecordRepository payments;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     // SpyBean을 사용하여 실제 메서드는 호출되지만 특정 메서드만 Mock 가능
     @MockitoSpyBean
@@ -210,6 +211,8 @@ class Phase2FailureScenarioTest extends TestcontainersIntegrationSupport {
                 anyString(), anyString(), anyString(), anyString()
         );
 
+        Map<String, Object> databaseBefore = databaseInventory();
+
         // [When] 예약 시도
         String customerId = "PHASE2-CUSTOMER-003";
         CompleteReservationRequest request = createReservationRequest(TEST_PRODUCT_ID, customerId);
@@ -220,6 +223,11 @@ class Phase2FailureScenarioTest extends TestcontainersIntegrationSupport {
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
 
         System.out.println("✅ API 실패 응답 확인");
+
+        // [Then] 환불한 예약의 재고는 Redis와 DB 모두 돌아와야 한다.
+        assertEquals(INITIAL_STOCK, redisReservationService
+                .getResourceStatus("inventory:" + TEST_PRODUCT_ID).get("available"));
+        assertEquals(databaseBefore, databaseInventory());
 
         // [Then] DB에서 Reservation 조회
         // Phase 2 실패 시 Reservation이 생성되었을 수 있음 (Phase 1은 성공했으므로)
@@ -314,6 +322,11 @@ class Phase2FailureScenarioTest extends TestcontainersIntegrationSupport {
     // ====================================
     // Helper Methods
     // ====================================
+
+    private Map<String, Object> databaseInventory() {
+        return jdbcTemplate.queryForMap(
+                "select available_quantity, reserved_quantity from inventory where product_id = ?", TEST_PRODUCT_ID);
+    }
 
     private PaymentGatewayResult providerObservation(String key, boolean refunded) {
         var payment = payments.findByTransactionId(key).orElseThrow();

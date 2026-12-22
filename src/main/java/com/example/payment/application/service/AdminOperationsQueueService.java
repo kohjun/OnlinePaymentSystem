@@ -337,7 +337,12 @@ public class AdminOperationsQueueService {
                         "sourceType", payout.getSourceType(),
                         "sourceId", payout.getSourceId(),
                         "grossAmount", payout.getGrossAmount(),
-                        "platformFee", payout.getPlatformFee()
+                        "pgFee", payout.getPgFee(),
+                        "platformFee", payout.getPlatformFee(),
+                        "feeVat", payout.getFeeVat(),
+                        "netAmount", payout.getNetAmount(),
+                        "paymentMethod", payout.getPaymentMethod(),
+                        "scheduleType", payout.getScheduleType() != null ? payout.getScheduleType().name() : "SCHEDULED"
                 ))
                 .actions(actions(action("releasePayout", "정산 지급", "success", true)))
                 .build();
@@ -357,7 +362,12 @@ public class AdminOperationsQueueService {
                         "sourceType", payout.getSourceType(),
                         "sourceId", payout.getSourceId(),
                         "grossAmount", payout.getGrossAmount(),
+                        "pgFee", payout.getPgFee(),
                         "platformFee", payout.getPlatformFee(),
+                        "feeVat", payout.getFeeVat(),
+                        "netAmount", payout.getNetAmount(),
+                        "paymentMethod", payout.getPaymentMethod(),
+                        "scheduleType", payout.getScheduleType() != null ? payout.getScheduleType().name() : "SCHEDULED",
                         "releasedAt", payout.getReleasedAt()
                 ))
                 .actions(actions(action("markRecovered", "회수 완료", "success", true)))

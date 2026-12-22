@@ -3,6 +3,8 @@ package com.example.payment.domain.repository;
 import com.example.payment.domain.model.marketplace.AuctionSettlement;
 import com.example.payment.domain.model.marketplace.AuctionSettlementStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.Optional;
@@ -28,6 +30,10 @@ public interface AuctionSettlementRepository extends JpaRepository<AuctionSettle
 
     List<AuctionSettlement> findByStatusAndCheckoutExpiresAtBefore(
             AuctionSettlementStatus status, LocalDateTime expiresAt);
+
+    /** 엔티티를 영속성 컨텍스트에 올리지 않고 잠글 이벤트만 찾는다. */
+    @Query("select offer.saleEventId from AuctionSettlement offer where offer.settlementId = :settlementId")
+    Optional<String> findSaleEventId(@Param("settlementId") String settlementId);
 
     void deleteBySaleEventId(String saleEventId);
 }

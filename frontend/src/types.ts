@@ -6,6 +6,22 @@ export interface CheckoutStatus {
   retryAfterSeconds?: number;
   workflowId?: string;
   message?: string;
+  order?: {
+    orderId?: string;
+    status?: string;
+  };
+  payment?: {
+    paymentId?: string;
+    transactionId?: string;
+    amount?: number;
+    currency?: string;
+    status?: string;
+    paymentMethod?: string;
+    virtualAccountBank?: string;
+    virtualAccountNumber?: string;
+    virtualAccountDueDate?: string;
+    depositorName?: string;
+  };
 }
 export type EventStatus = 'SCHEDULED' | 'LIVE' | 'ACTIVATION_FAILED' | 'ENDED' | 'CANCELLED';
 export type ActivationMode = 'IMMEDIATE' | 'SCHEDULED';
@@ -38,6 +54,14 @@ export interface SellerProfile {
   sellerId: string;
   displayName: string;
   status: 'PENDING' | 'ACTIVE' | 'SUSPENDED';
+  businessType?: SellerBusinessType;
+  legalName?: string;
+  businessRegistrationNumber?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  providerSellerId?: string;
+  providerSellerStatus?: ProviderSellerStatus;
+  providerSellerSyncedAt?: string;
   verificationStatus: SellerVerificationStatus;
   verificationEvidenceRef?: string;
   verificationNote?: string;
@@ -197,6 +221,43 @@ export interface RaffleStatus {
   checkoutExpiresAt?: string;
 }
 
+export type PaymentMethodChoice = 'CREDIT_CARD' | 'BANK_TRANSFER' | 'VIRTUAL_ACCOUNT' | 'TOSS_PAY';
+export type SellerBusinessType = 'INDIVIDUAL' | 'INDIVIDUAL_BUSINESS' | 'CORPORATE';
+export type ProviderSellerStatus =
+  | 'UNREGISTERED'
+  | 'APPROVAL_REQUIRED'
+  | 'PARTIALLY_APPROVED'
+  | 'KYC_REQUIRED'
+  | 'APPROVED'
+  | 'REJECTED';
+
+export interface SettlementStatement {
+  statementId: string;
+  sellerId: string;
+  periodStart: string;
+  periodEnd: string;
+  payoutCount: number;
+  grossAmount: number;
+  pgFeeAmount: number;
+  platformFeeAmount: number;
+  feeVatAmount: number;
+  netAmount: number;
+  currency: string;
+  status: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SandboxStatus {
+  enabled: boolean;
+  provider?: string;
+  jweMode?: string;
+}
+
+export interface PaymentConfig {
+  virtualAccountEnabled?: boolean;
+}
+
 export interface TossIntent {
   intentId: string;
   orderId: string;
@@ -207,6 +268,13 @@ export interface TossIntent {
   clientKey: string;
   successUrl: string;
   failUrl: string;
+  status?: string;
+  paymentMethod?: string;
+  virtualAccountBank?: string;
+  virtualAccountNumber?: string;
+  virtualAccountDueDate?: string;
+  depositorName?: string;
+  expiresAt?: string;
 }
 
 export interface MarketplaceOrder {
@@ -223,10 +291,12 @@ export interface MarketplaceOrder {
   status: string;
   fulfillmentStatus: string;
   cancellationStatus?: string;
+  paymentMethod?: string;
   seatId?: string;
   trackingCarrier?: string;
   trackingNumber?: string;
   buyerConfirmedAt?: string;
+  autoConfirmAt?: string;
   disputedAt?: string;
   disputeReason?: string;
   disputeResolution?: string;
@@ -263,10 +333,24 @@ export interface SellerPayout {
   sellerId: string;
   sourceType: string;
   sourceId: string;
+  paymentMethod?: string;
   grossAmount: number;
+  pgFee?: number;
+  pgFeeRate?: number;
   platformFee: number;
+  platformFeeRate?: number;
+  feeVat?: number;
   netAmount: number;
+  feePolicyVersion?: string;
+  scheduleType?: 'SCHEDULED' | 'EXPRESS';
+  scheduledPayoutDate?: string;
+  statementId?: string;
   status: SellerPayoutStatus;
+  transferStatus?: 'CREATED' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN';
+  providerTransferId?: string;
+  providerStatus?: string;
+  transferFailureReason?: string;
+  transferCompletedAt?: string;
   createdAt: string;
   releasedAt?: string;
 }
@@ -279,6 +363,13 @@ export interface SellerPayoutAccount {
   bankName: string;
   accountHolderName: string;
   accountLast4: string;
+  businessType?: SellerBusinessType;
+  legalName?: string;
+  businessRegistrationNumber?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  providerSellerId?: string;
+  providerSellerStatus?: ProviderSellerStatus;
   status: 'PENDING_REVIEW' | 'VERIFIED' | 'REJECTED';
   reviewNote?: string;
   submittedAt?: string;
@@ -286,11 +377,17 @@ export interface SellerPayoutAccount {
 }
 
 export interface SellerPayoutAccountInput {
-  accountRef: string;
+  accountRef?: string;
+  accountNumber?: string;
   bankCode: string;
   bankName: string;
   accountHolderName: string;
-  accountLast4: string;
+  accountLast4?: string;
+  businessType?: SellerBusinessType;
+  legalName?: string;
+  businessRegistrationNumber?: string;
+  contactEmail?: string;
+  contactPhone?: string;
   note?: string;
 }
 

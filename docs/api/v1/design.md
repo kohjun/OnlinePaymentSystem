@@ -1,0 +1,167 @@
+# v1 API와 MCP 도구 설계
+
+상태: 초안. 구현 전이며, 아래 "결정이 필요한 것"이 확정되면 1단계 구현을 시작한다.
+작성일: 2026-12-22
+
+| 파일 | 내용 |
+| --- | --- |
+| [openapi.yaml](./openapi.yaml) | REST 계약의 원본 |
+| [mcp-tools.json](./mcp-tools.json) | 에이전트에 노출할 MCP 도구 6개의 이름, 설명, 입력 스키마 |
+| 이 문서 | 설계 이유, 기존 코드와의 연결, 구현 순서 |
+
+## 범위
+
+첫 업종은 좌석·시간 예약(클래스, 공연, 팝업)이다. 재고를 가진 사업자가 고객이고 AI 에이전트는 예약이 들어오는 통로다.
+v1은 고객사 한 곳을 대상으로 하며, 기존 마켓을 첫 사용자로 삼는다.
+
+v1에 넣지 않는 것: 고객사 셀프 가입, 고객사별 PG 키 등록, 외부로 보내는 웹훅, 부분 환불, 에이전트의 직접 결제,
+MCP OAuth, 경매·래플·리뷰·정산. 경매 등은 기존 마켓에 그대로 남는다.
+
+## 흐름
+
+```mermaid
+sequenceDiagram
+    participant A as 에이전트
+    participant S as 예약 API
+    participant C as 고객
+    participant T as 토스페이먼츠
+    A->>S: search_slots
+    A->>S: create_booking
+    S-->>A: HELD, 만료 시각
+    A->>S: create_checkout_link
+    S-->>A: AWAITING_PAYMENT, 결제 링크
+    A->>C: 링크와 금액 전달
+    C->>S: 결제 페이지 열기
+    C->>T: 결제 인증
+    S->>T: 서버에서 승인
+    A->>S: get_booking
+    S-->>A: CONFIRMED
+```
+
+## 핵심 결정
+
+| 결정 | 이유 |
+| --- | --- |
+| 식별자는 `bookingId` 하나 | 지금은 선점, 결제 의도, 워크플로, 주문, 결제의 ID가 따로 있다. 에이전트가 여러 ID를 옮기면 틀리기 쉽다. |
+| 에이전트는 결제 링크까지만 만든다 | 결제는 사람이 우리 결제 페이지에서 한다. `paymentKey`, 승인 호출, 고객 연락처는 에이전트에 노출하지 않는다. |
+| 결제 전 해제와 결제 후 취소를 분리 | "취소해 줘"라는 한마디로 환불이 일어나지 않게 한다. 해제는 돈을 움직이지 않고, 취소는 사업자 승인을 거친다. |
+| 결과가 불확실하면 `PAYMENT_PROCESSING` | 결제사 응답이 끊긴 경우를 실패로 알리면 에이전트가 다시 예약해 이중 결제가 생긴다. |
+| 모든 응답에 `nextAction` | 다음에 움직일 쪽(에이전트, 고객, 사업자)을 명시해 에이전트가 상태를 추측하지 않게 한다. |
+| 가격은 선점할 때 고정, `expectedTotal`로 대조 | 고객에게 안내한 금액과 다르면 선점하지 않는다. MCP에서는 필수, REST에서는 선택이다. |
+| 같은 고객은 같은 시간에 진행 중 예약 하나 | 에이전트가 같은 요청을 반복해도 자리를 두 번 잡지 않는다. DB 유일 제약으로 보장한다. |
+| 선점은 5~30분(기본 10분), 연장 없음 | 자리를 계속 묶어 두는 것을 막는다. 키마다 결제 전 예약 수와 호출 수에도 상한을 둔다. |
+
+## 상태
+
+```mermaid
+stateDiagram-v2
+    [*] --> HELD
+    HELD --> AWAITING_PAYMENT: 결제 링크 생성
+    HELD --> RELEASED: 해제
+    HELD --> EXPIRED: 기한 경과
+    AWAITING_PAYMENT --> PAYMENT_PROCESSING: 결제 인증 완료
+    AWAITING_PAYMENT --> RELEASED: 해제
+    AWAITING_PAYMENT --> EXPIRED: 기한 경과
+    PAYMENT_PROCESSING --> CONFIRMED
+    PAYMENT_PROCESSING --> PAYMENT_FAILED
+    CONFIRMED --> CANCELLED: 환불 완료
+```
+
+상태는 `bookings` 행에 저장하고 한 클래스에서만 바꾼다. 기존 엔진의 상태와는 다음과 같이 대응한다.
+
+| 공개 상태 | 기존 엔진의 상태 |
+| --- | --- |
+| `HELD` | 재고 선점 `RESERVED`, 결제 의도 없음 |
+| `AWAITING_PAYMENT` | 결제 의도 `READY`. 고객이 결제창을 닫거나 카드 인증에 실패해도 기한 안에는 이 상태를 유지한다. |
+| `PAYMENT_PROCESSING` | 결제 의도 `AUTHENTICATED` 이후. 결제 `PROCESSING`·`UNKNOWN`과 워크플로 `*_RECONCILING`, `MANUAL_REVIEW`를 모두 포함한다. |
+| `CONFIRMED` | 워크플로 `COMPLETED`, 재고 `CONFIRMED` |
+| `PAYMENT_FAILED` | 워크플로 `FAILED`이고 재고 반환과 필요한 환불이 끝남 |
+| `EXPIRED`, `RELEASED` | 결제 시작 전에 재고를 반환함 |
+| `CANCELLED` | 환불과 재고 복원이 끝남 |
+
+취소는 예약 안의 `cancellation`에 따로 표시한다. 환불이 끝나기 전까지 예약은 `CONFIRMED`다. 기존 `REFUND_UNKNOWN`은
+`FAILED`가 아니라 `PROCESSING`으로 보여준다.
+
+만료와 결제가 겹치면 결제 인증이 먼저 기록된 쪽이 이긴다. 기존 `ReservationAuthorizationFence`가 이 경쟁을 막는다.
+
+## 재시도
+
+- `POST /bookings`만 `Idempotency-Key`를 요구한다. 키는 고객사와 작업별로 구분하고 24시간 보관한다.
+- 나머지 POST는 이미 원하는 상태면 현재 상태를 돌려주므로 키가 필요 없다.
+- MCP의 `create_booking`에는 키가 없다. REST라면 `DUPLICATE_ACTIVE_BOOKING`이 될 요청에서 수량과 좌석이 같으면 기존 예약을
+  정상 결과로 돌려주고, 다르면 오류로 알린다.
+- 클라이언트는 `code`와 `retryable`로만 판단한다.
+
+## 인증
+
+키 하나가 고객사, 종류(`SERVER`·`AGENT`), 권한을 정한다. 요청 본문이나 헤더로 고객사를 바꿀 수 없다.
+
+| 권한 | SERVER | AGENT |
+| --- | --- | --- |
+| `slots:read`, `bookings:read`, `bookings:write`, `cancellations:request` | 가능 | 가능. 예약은 자기가 만든 것만 |
+| `catalog:write`, `cancellations:approve` | 가능 | 발급 단계에서 거절 |
+
+키는 해시로만 저장하고 발급할 때 한 번만 보여준다. MCP도 v1에서는 같은 키를 쓰므로, OAuth만 받는 에이전트 앱에는
+아직 연결할 수 없다.
+
+## MCP
+
+- REST와 같은 서비스 클래스를 호출한다. MCP 전용 업무 규칙은 위의 중복 처리뿐이다.
+- 성공하면 REST의 `Booking` 또는 `SlotPage`와 같은 구조를 돌려준다. 오류는 `isError: true`와 함께 `Problem` JSON을 돌려준다.
+- `mcp-tools.json`의 `_meta`는 REST 작업과 권한을 연결한 설계 정보이며 실제 응답에는 넣지 않는다.
+- 상태가 없는 서버로 만든다. 2026-07-28 스펙은 세션을 없앴고, Spring AI는 2.1.0부터 `spring.ai.mcp.server.protocol=MODERN`으로
+  이를 지원한다. 2.1.1은 Spring Boot 4.2.1 기준으로 빌드됐고 이 저장소는 4.1.2이므로, 5단계 전에 Boot 업그레이드나 호환 확인이 필요하다.
+- 상품 이름과 설명은 사업자가 쓴 글이다. 도구 설명에 지시가 아닌 데이터라고 밝혔고, 승인과 금액 검사는 서버가 한다.
+
+## 결제 페이지
+
+`checkout.url`은 `/pay/{token}` 형태의 우리 페이지다. 토큰은 추측할 수 없는 임의 값이고 예약 하나에만 쓴다. 페이지는 예약 내용, 금액,
+취소 기한을 보여주고 이름과 연락처를 받은 뒤 토스 결제창을 연다. 승인은 서버가 한다. 로그인은 요구하지 않는다.
+페이지가 쓰는 내부 주소는 v1 계약에 포함하지 않는다.
+
+## 기존 코드에서 바꿀 것
+
+시간 하나를 엔진의 상품 하나(`products`, `inventory` 행)에 대응시키면 재고 선점, 결제 복구, Saga를 그대로 쓸 수 있다.
+
+| 영역 | 현재 | 필요한 작업 |
+| --- | --- | --- |
+| 재고 선점 | `InventoryHoldService.hold`는 상품, 수량, 좌석 하나만 받고, `origin`은 DB CHECK로 제한됨 | `BOOKING` origin을 허용하는 마이그레이션 |
+| 결제 의도 | `TossPaymentIntentService`가 마켓 전체에 의존하고 기한이 10분으로 고정됨 | 예약용 생성 경로를 분리. 추첨·경매 당첨처럼 기존 선점을 `claim`하고, 기한은 예약의 `expiresAt`을 따름 |
+| 만료 | 결제 의도가 없는 선점은 `InventoryReconciliationJob`이 켜져 있을 때만 60초 간격으로 정리됨 | `HELD` 전용 만료 작업 |
+| 지정 좌석 | `inventory_reservations`의 좌석 한 칸으로만 막아, 선점 한 건에 좌석 하나만 묶을 수 있음 | `booking_units`를 선점과 같은 트랜잭션에 쓰고, 활성 상태의 (시간, 좌석)에 유일 제약 |
+| 취소 | `OrderCancellationService`와 재고 복원이 `MarketplaceOrder`에 의존 | `RefundCoordinator`를 재사용하는 예약 취소 서비스와 재고 복원 경로 |
+| 멱등성 | `toss_payment_intents.idempotency_key`가 전역으로 유일 | API용 테이블은 `payment_idempotencies`처럼 고객사까지 포함. 내부 의도 키는 `bookingId`로 만듦 |
+| 고객사 구분 | `payment_idempotencies`에만 `tenant_id`가 있음 | 새 테이블은 처음부터 `tenant_id`를 넣고 유일 제약에도 포함 |
+| 인증 | 역할(CUSTOMER, SELLER, ADMIN)만 있고 API 키가 없음 | `/api/v1/**`와 `/mcp`용 필터 체인을 따로 둠 |
+| 오류 형식 | `ApiExceptionHandler`와 `TossPaymentController`의 형식이 다름 | v1은 `ApiExceptionHandler`의 문제 응답 형식만 사용 |
+
+현재 마켓에서는 결제가 끝난 좌석이 다시 팔리는 문제가 있었고, 선점에 좌석 번호를 저장하도록 고쳤다(V53,
+[결제 복구 ADR](../../adr/payment-recovery.md)). 발급이 끝난 티켓을 분쟁으로 환불하면 좌석이 자동으로 풀리지 않는 규칙은 그대로다.
+v1에서 환불된 좌석을 다시 팔려면 이 규칙을 따로 정해야 한다.
+
+## 구현 순서
+
+| 단계 | 내용 | 끝났다고 볼 기준 |
+| --- | --- | --- |
+| 1 | API 키, 예약 상품·시간 등록과 조회 | 권한이 없는 키와 다른 고객사의 키가 거절된다 |
+| 2 | 선점, 조회, 해제, 만료 | 동시 요청에서 정원을 넘지 않고, 같은 멱등키가 예약을 하나만 만든다 |
+| 3 | 결제 페이지와 결제 링크 | 승인 응답이 끊겨도 이중 결제 없이 `CONFIRMED` 또는 `PAYMENT_FAILED`로 끝난다 |
+| 4 | 취소 요청, 승인, 환불 | AGENT 키로는 어떤 순서로 호출해도 환불이 시작되지 않는다 |
+| 5 | MCP 도구 6개 | 실제 에이전트가 검색부터 확정까지 진행하고, 반복 호출해도 예약이 하나다 |
+
+지정 좌석은 2단계에서 빼고 뒤에 추가할 수 있다. 그동안 `ASSIGNED` 시간 등록은 `VALIDATION_FAILED`로 거절한다.
+
+## 결정이 필요한 것
+
+| 질문 | 초안의 가정 | 바꾸면 달라지는 것 |
+| --- | --- | --- |
+| 에이전트가 요청한 취소를 항상 사업자가 승인하는가 | 그렇다 | 자동 환불을 허용하면 한도와 기간 규칙이 필요하다 |
+| 지정 좌석을 첫 구현에 넣는가 | 정원제부터 만들고 뒤에 추가 | 공연이 첫 고객이면 2단계에 넣어야 한다 |
+| 선점 시간은 기본 10분, 최대 30분이면 되는가 | 그렇다 | 메신저로 링크를 보내 나중에 결제하는 경우가 많으면 늘려야 한다 |
+
+키별 호출 수와 결제 전 예약 수의 상한은 첫 고객의 규모를 보고 정한다.
+
+## 확인하지 못한 것
+
+- 고객사의 PG 계약과 키로 결제하고 돈이 우리를 거치지 않는 구조가 전자금융거래법상 등록 대상이 아닌지는 법률 확인이 필요하다.
+- 좌석·시간 예약의 수요는 아직 사업자에게 확인하지 않았다.

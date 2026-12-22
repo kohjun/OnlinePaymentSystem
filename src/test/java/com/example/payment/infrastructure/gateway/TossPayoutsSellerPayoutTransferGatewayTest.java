@@ -1,321 +1,337 @@
 package com.example.payment.infrastructure.gateway;
 
-import com.example.payment.application.service.SellerPayoutTransferGateway.TransferRequest;
-import com.example.payment.application.service.SellerPayoutTransferGateway.TransferResult;
+import com.example.payment.application.service.SellerPayoutTransferGateway;
 import com.example.payment.domain.model.marketplace.PayoutTransferStatus;
-import tools.jackson.databind.ObjectMapper;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.SocketTimeoutException;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withBadRequest;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class TossPayoutsSellerPayoutTransferGatewayTest {
 
-    private static final String BASE_URL = "https://payouts.example.com";
-    private static final String IDEMPOTENCY_KEY = "seller-payout:PAYOUT-1";
+    private static final String TEST_HEX_KEY =
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
-    private RestTemplate restTemplate;
-    private MockRestServiceServer server;
-    private TossPayoutsSellerPayoutTransferGateway gateway;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final TossPayoutJweCodec jweCodec = new TossPayoutJweCodec(objectMapper);
 
-    @BeforeEach
-    void setUp() {
-        restTemplate = new RestTemplate();
-        server = MockRestServiceServer.createServer(restTemplate);
-
-        TossPayoutsProperties properties = new TossPayoutsProperties();
-        properties.setSecretKey("test_sk_payout");
-        properties.setBaseUrl(BASE_URL);
-        properties.setMode("test");
-
-        gateway = new TossPayoutsSellerPayoutTransferGateway(restTemplate, new ObjectMapper(), properties);
+    private TossPayoutsProperties configuredProps() {
+        TossPayoutsProperties props = new TossPayoutsProperties();
+        props.setSecretKey("test_sk_payout_1234");
+        props.setSecurityKey(TEST_HEX_KEY);
+        props.setBaseUrl("https://api.tosspayments.com");
+        return props;
     }
 
-    private TransferRequest request() {
-        return new TransferRequest(
-                "PAYOUT-1",
-                "SELLER-1",
-                "vault://account/1",
-                new BigDecimal("90000.00"),
-                "KRW",
-                IDEMPOTENCY_KEY
-        );
+    private String encryptEnvelope(Object entityBody) {
+        return jweCodec.encrypt(Map.of("version", "2026-01-01", "entityType", "payout", "entityBody", entityBody), TEST_HEX_KEY);
     }
 
     @Test
-    @DisplayName("제공자 이름이 조건부 프로퍼티 값과 일치해야 준비도 검사가 통과한다")
-    void providerNameMatchesConditionalPropertyValue() {
-        assertEquals("TOSS_PAYOUTS", gateway.providerName());
+    void providerNameMatchesConditionalPropertyAndContractStaysUnverifiedEvenWithJweKeys() {
+        ConditionalOnProperty annotation =
+                TossPayoutsSellerPayoutTransferGateway.class.getAnnotation(ConditionalOnProperty.class);
+        assertNotNull(annotation);
+        TossPayoutsSellerPayoutTransferGateway unconfigured =
+                new TossPayoutsSellerPayoutTransferGateway(null, null, null);
+        assertEquals(annotation.havingValue(), unconfigured.providerName());
+        assertFalse(unconfigured.providerContractVerified());
+
+        TossPayoutsSellerPayoutTransferGateway missingSecurityKey =
+                new TossPayoutsSellerPayoutTransferGateway(new RestTemplate(), objectMapper, new TossPayoutsProperties());
+        assertFalse(missingSecurityKey.providerContractVerified());
+
+        TossPayoutsSellerPayoutTransferGateway configured =
+                new TossPayoutsSellerPayoutTransferGateway(new RestTemplate(), objectMapper, configuredProps());
+        assertFalse(configured.providerContractVerified());
     }
 
     @Test
-    @DisplayName("송금 성공은 제공자 송금 식별자와 함께 SUCCEEDED로 매핑된다")
-    void successfulTransferCarriesProviderTransferId() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts"))
+    void successfulEncryptedPayoutCompletedMapsToSucceededWithTransferId() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
+
+        String encryptedResponse = encryptEnvelope(Map.of(
+                "items", List.of(Map.of(
+                        "id", "tp_9001",
+                        "refPayoutId", "seller-payout:PO-1",
+                        "status", "COMPLETED",
+                        "amount", Map.of("currency", "KRW", "value", 90000)
+                ))
+        ));
+
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts"))
                 .andExpect(method(HttpMethod.POST))
-                .andExpect(header("Idempotency-Key", IDEMPOTENCY_KEY))
-                .andRespond(withSuccess("""
-                        { "payoutId": "PO-9001", "status": "COMPLETED",
-                          "refPayoutId": "seller-payout:PAYOUT-1", "amount": 90000, "currency": "KRW" }
-                        """, org.springframework.http.MediaType.APPLICATION_JSON));
+                .andExpect(header("TossPayments-api-security-mode", "ENCRYPTION"))
+                .andExpect(header("Idempotency-Key", "seller-payout:PO-1"))
+                .andExpect(header(HttpHeaders.CONTENT_TYPE, containsString("text/plain")))
+                .andExpect(req -> {
+                    String jwe = req.getBody().toString();
+                    JsonNode decoded = jweCodec.decryptEnvelope(jwe, TEST_HEX_KEY);
+                    assertTrue(decoded.isArray());
+                    assertEquals("seller-payout:PO-1", decoded.get(0).get("refPayoutId").asString(""));
+                    assertEquals("ts_seller_1", decoded.get(0).get("destination").asString(""));
+                })
+                .andRespond(withSuccess(encryptedResponse, MediaType.TEXT_PLAIN));
 
-        TransferResult result = gateway.transfer(request());
+        var result = gateway.transfer(new SellerPayoutTransferGateway.TransferRequest(
+                "PO-1", "SELLER-1", "tok_acc", "ts_seller_1", "SCHEDULED",
+                LocalDate.of(2026, 11, 20), "EverySale 정산", new BigDecimal("90000"), "KRW", "seller-payout:PO-1"));
 
         assertEquals(PayoutTransferStatus.SUCCEEDED, result.status());
-        assertEquals("PO-9001", result.providerTransferId());
-        assertNull(result.failureReason());
-        assertEquals(IDEMPOTENCY_KEY, result.referenceKey());
-        assertEquals(0, request().amount().compareTo(result.amount()));
-        assertEquals("KRW", result.currency());
+        assertEquals("tp_9001", result.providerTransferId());
+        assertEquals("seller-payout:PO-1", result.referenceKey());
+        assertEquals(0, new BigDecimal("90000").compareTo(result.amount()));
         server.verify();
     }
 
     @Test
-    @DisplayName("진행 중 응답은 PROCESSING으로 남아 재송금 대상이 되지 않는다")
-    void inProgressTransferIsProcessing() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts"))
-                .andRespond(withSuccess("""
-                        { "payoutId": "PO-9002", "status": "IN_PROGRESS",
-                          "refPayoutId": "seller-payout:PAYOUT-1", "amount": 90000, "currency": "KRW" }
-                        """, org.springframework.http.MediaType.APPLICATION_JSON));
+    void requestedOrInProgressResponseMapsToProcessingAndKeepsTransferId() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
 
-        TransferResult result = gateway.transfer(request());
+        String encryptedResponse = encryptEnvelope(List.of(Map.of(
+                "id", "tp_9002",
+                "refPayoutId", "seller-payout:PO-2",
+                "status", "REQUESTED",
+                "amount", Map.of("currency", "KRW", "value", 90000)
+        )));
+
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess(encryptedResponse, MediaType.TEXT_PLAIN));
+
+        var result = gateway.transfer(new SellerPayoutTransferGateway.TransferRequest(
+                "PO-2", "SELLER-1", "tok_acc", new BigDecimal("90000"), "KRW", "seller-payout:PO-2"));
 
         assertEquals(PayoutTransferStatus.PROCESSING, result.status());
-        assertEquals("PO-9002", result.providerTransferId());
+        assertEquals("tp_9002", result.providerTransferId());
     }
 
     @Test
-    @DisplayName("4xx는 종결된 실패이므로 FAILED로 분류한다")
-    void clientErrorIsTerminalFailure() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts"))
-                .andRespond(withBadRequest()
-                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                        .body("""
-                                { "code": "INVALID_ACCOUNT", "message": "account is not payable" }
-                                """));
+    void client4xxOnTransferMapsToFailedAndMasksAccountRefAndDigits() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
 
-        TransferResult result = gateway.transfer(request());
+        String encryptedErr = encryptEnvelope(Map.of(
+                "code", "INVALID_BANK_ACCOUNT",
+                "message", "계좌 tok_secret_acc_ref 번호 110123456789 오류가 발생했습니다."
+        ));
+
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.TEXT_PLAIN).body(encryptedErr));
+
+        var result = gateway.transfer(new SellerPayoutTransferGateway.TransferRequest(
+                "PO-3", "SELLER-1", "tok_secret_acc_ref", new BigDecimal("90000"), "KRW", "seller-payout:PO-3"));
 
         assertEquals(PayoutTransferStatus.FAILED, result.status());
-        assertTrue(result.failureReason().contains("INVALID_ACCOUNT"));
+        assertFalse(result.failureReason().contains("tok_secret_acc_ref"));
+        assertFalse(result.failureReason().contains("110123456789"));
+        assertTrue(result.failureReason().contains("INVALID_BANK_ACCOUNT"));
     }
 
     @Test
-    @DisplayName("5xx는 결과 미상이므로 UNKNOWN으로 두어 재송금을 막는다")
-    void serverErrorIsIndeterminate() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts"))
-                .andRespond(withServerError());
+    void server5xx429AndSocketTimeoutMapToUnknownWithoutFailing() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
 
-        TransferResult result = gateway.transfer(request());
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts"))
+                .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts"))
+                .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS));
 
-        assertEquals(PayoutTransferStatus.UNKNOWN, result.status());
+        var req = new SellerPayoutTransferGateway.TransferRequest(
+                "PO-4", "SELLER-1", "tok_acc", new BigDecimal("90000"), "KRW", "seller-payout:PO-4");
+        assertEquals(PayoutTransferStatus.UNKNOWN, gateway.transfer(req).status());
+        assertEquals(PayoutTransferStatus.UNKNOWN, gateway.transfer(req).status());
+
+        ClientHttpRequestFactory timeoutFactory = (uri, method) -> {
+            throw new RuntimeException(new SocketTimeoutException("read timed out"));
+        };
+        RestTemplate timeoutTemplate = new RestTemplate(timeoutFactory);
+        TossPayoutsSellerPayoutTransferGateway timeoutGateway =
+                new TossPayoutsSellerPayoutTransferGateway(timeoutTemplate, objectMapper, configuredProps());
+        assertEquals(PayoutTransferStatus.UNKNOWN, timeoutGateway.transfer(req).status());
     }
 
     @Test
-    @DisplayName("429는 실패가 아니라 결과 미상으로 분류한다")
-    void tooManyRequestsIsIndeterminate() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts"))
-                .andRespond(withStatus(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS));
+    void getStatusQueriesSinglePayoutOrDateWindowForIdempotencyKey() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
 
-        assertEquals(PayoutTransferStatus.UNKNOWN, gateway.transfer(request()).status());
-    }
-
-    @Test
-    @DisplayName("타임아웃은 송금 도달 여부를 알 수 없으므로 UNKNOWN이다")
-    void networkTimeoutIsIndeterminate() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts"))
-                .andRespond(withException(new SocketTimeoutException("read timed out")));
-
-        TransferResult result = gateway.transfer(request());
-
-        assertEquals(PayoutTransferStatus.UNKNOWN, result.status());
-        assertNull(result.providerTransferId());
-    }
-
-    @Test
-    @DisplayName("식별자 없는 성공 응답은 SUCCEEDED로 올리지 않는다")
-    void successWithoutTransferIdIsDowngraded() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts"))
-                .andRespond(withSuccess("""
-                        { "status": "COMPLETED" }
-                        """, org.springframework.http.MediaType.APPLICATION_JSON));
-
-        TransferResult result = gateway.transfer(request());
-
-        assertEquals(PayoutTransferStatus.UNKNOWN, result.status());
-    }
-
-    @Test
-    @DisplayName("상태 조회는 제공자 송금 식별자로 단건 조회한다")
-    void statusLookupUsesProviderTransferId() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts/PO-9001"))
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts/tp_9001"))
                 .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("""
-                        { "payoutId": "PO-9001", "status": "DONE",
-                          "refPayoutId": "seller-payout:PAYOUT-1", "amount": 90000, "currency": "KRW" }
-                        """, org.springframework.http.MediaType.APPLICATION_JSON));
+                .andExpect(header("TossPayments-api-security-mode", "ENCRYPTION"))
+                .andRespond(withSuccess(encryptEnvelope(Map.of(
+                        "id", "tp_9001",
+                        "refPayoutId", "seller-payout:PO-1",
+                        "status", "COMPLETED",
+                        "amount", Map.of("currency", "KRW", "value", 90000)
+                )), MediaType.TEXT_PLAIN));
 
-        TransferResult result = gateway.getStatus("PO-9001", IDEMPOTENCY_KEY);
+        var byId = gateway.getStatus("tp_9001", "seller-payout:PO-1");
+        assertEquals(PayoutTransferStatus.SUCCEEDED, byId.status());
+        assertEquals("tp_9001", byId.providerTransferId());
+        server.verify();
+        server.reset();
 
-        assertEquals(PayoutTransferStatus.SUCCEEDED, result.status());
-        assertEquals("PO-9001", result.providerTransferId());
+        server.expect(request -> assertTrue(request.getURI().toString().contains("/v2/payouts?payoutDateGte=")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(encryptEnvelope(Map.of(
+                        "items", List.of(
+                                Map.of("id", "tp_other", "refPayoutId", "other", "status", "COMPLETED",
+                                        "amount", Map.of("currency", "KRW", "value", 1000)),
+                                Map.of("id", "tp_9002", "refPayoutId", "seller-payout:PO-2", "status", "COMPLETED",
+                                        "amount", Map.of("currency", "KRW", "value", 90000))
+                        )
+                )), MediaType.TEXT_PLAIN));
+
+        var byRef = gateway.getStatus(null, "seller-payout:PO-2");
+        assertEquals(PayoutTransferStatus.SUCCEEDED, byRef.status());
+        assertEquals("tp_9002", byRef.providerTransferId());
         server.verify();
     }
 
     @Test
-    @DisplayName("식별자를 받기 전 UNKNOWN이 된 송금은 멱등키로 조회한다")
-    void statusLookupFallsBackToIdempotencyKey() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts?refPayoutId=" + IDEMPOTENCY_KEY))
-                .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("""
-                        [ { "payoutId": "UNRELATED", "status": "DONE", "refPayoutId": "different" },
-                          { "payoutId": "PO-9003", "status": "COMPLETED",
-                            "refPayoutId": "seller-payout:PAYOUT-1", "amount": 90000, "currency": "KRW" } ]
-                        """, org.springframework.http.MediaType.APPLICATION_JSON));
-
-        TransferResult result = gateway.getStatus(null, IDEMPOTENCY_KEY);
-
-        assertEquals(PayoutTransferStatus.SUCCEEDED, result.status());
-        assertEquals("PO-9003", result.providerTransferId());
-        server.verify();
+    void getStatusWithNoKeysDoesNotCallRemote() {
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
+        assertEquals(PayoutTransferStatus.UNKNOWN, gateway.getStatus(null, null).status());
     }
 
-    @Test
-    @DisplayName("조회에서의 404는 아직 미생성일 수 있으므로 실패로 단정하지 않는다")
-    void notFoundOnLookupStaysUnknown() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts/PO-9004"))
-                .andRespond(withStatus(org.springframework.http.HttpStatus.NOT_FOUND));
-
-        TransferResult result = gateway.getStatus("PO-9004", IDEMPOTENCY_KEY);
-
-        assertEquals(PayoutTransferStatus.UNKNOWN, result.status());
-        assertEquals("PO-9004", result.providerTransferId());
-    }
-
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(ints = {400, 401, 403, 409, 429, 503})
+    @ParameterizedTest
+    @ValueSource(ints = {400, 401, 403, 404, 409, 429, 500, 503})
     void lookupHttpErrorCannotTerminateRecovery(int status) {
-        server.expect(requestTo(BASE_URL + "/v1/payouts/PO-9004"))
-                .andExpect(method(HttpMethod.GET))
-                .andRespond(withStatus(org.springframework.http.HttpStatusCode.valueOf(status)));
-        server.expect(requestTo(BASE_URL + "/v1/payouts/PO-9004"))
-                .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess(receipt("PO-9004"),
-                        org.springframework.http.MediaType.APPLICATION_JSON));
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
 
-        TransferResult uncertain = gateway.getStatus("PO-9004", IDEMPOTENCY_KEY);
-        assertEquals(PayoutTransferStatus.UNKNOWN, uncertain.status());
-        assertEquals("PO-9004", uncertain.providerTransferId());
-        assertEquals(PayoutTransferStatus.SUCCEEDED, gateway.getStatus("PO-9004", IDEMPOTENCY_KEY).status());
-        server.verify();
-    }
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts/tp_9004"))
+                .andRespond(withStatus(HttpStatus.valueOf(status)));
 
-    @Test
-    @DisplayName("빈 목록 조회 결과도 UNKNOWN으로 남긴다")
-    void emptyLookupResultStaysUnknown() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts?refPayoutId=" + IDEMPOTENCY_KEY))
-                .andRespond(withSuccess("[]", org.springframework.http.MediaType.APPLICATION_JSON));
-
-        assertEquals(PayoutTransferStatus.UNKNOWN, gateway.getStatus(null, IDEMPOTENCY_KEY).status());
-    }
-
-    @Test
-    @DisplayName("조회 키가 전혀 없으면 요청을 보내지 않는다")
-    void missingLookupKeysDoNotCallProvider() {
-        TransferResult result = gateway.getStatus(null, null);
-
+        var result = gateway.getStatus("tp_9004", "seller-payout:PO-4");
         assertEquals(PayoutTransferStatus.UNKNOWN, result.status());
-        server.verify(); // 기대한 요청이 없으므로 호출이 없어야 통과한다
+        assertEquals("tp_9004", result.providerTransferId());
+        assertEquals(status == 404 ? "PAYOUT_NOT_FOUND_YET" : "PAYOUT_LOOKUP_HTTP_" + status, result.failureReason());
     }
 
-    @Test
-    @DisplayName("실패 사유에 계좌 식별자와 긴 숫자가 남지 않는다")
-    void failureReasonIsMasked() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts"))
-                .andRespond(withBadRequest()
-                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                        .body("""
-                                { "code": "INVALID_ACCOUNT",
-                                  "message": "accountRef=vault://account/1 number 110234567890 rejected" }
-                                """));
-
-        String reason = gateway.transfer(request()).failureReason();
-
-        assertFalse(reason.contains("vault://account/1"));
-        assertFalse(reason.contains("110234567890"));
-        assertTrue(reason.contains("INVALID_ACCOUNT"));
-    }
-
-    @Test
-    @DisplayName("파싱할 수 없는 응답은 UNKNOWN으로 둔다")
-    void unparseableResponseStaysUnknown() throws IOException {
-        server.expect(requestTo(BASE_URL + "/v1/payouts"))
-                .andRespond(withSuccess("not-json", org.springframework.http.MediaType.APPLICATION_JSON));
-
-        assertEquals(PayoutTransferStatus.UNKNOWN, gateway.transfer(request()).status());
-    }
-
-    private String receipt(String providerId) {
-        return """
-                {"payoutId":"%s","status":"DONE","refPayoutId":"seller-payout:PAYOUT-1",
-                 "amount":90000,"currency":"KRW"}
-                """.formatted(providerId);
-    }
-
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {
-            "null", "", "[]", "{}",
-            "{\"payoutId\":\"PO-9001\",\"status\":\"FAILED\"}",
-            "{\"payoutId\":\"PO-9001\",\"status\":\"DONE\",\"refPayoutId\":\"other\",\"amount\":90000,\"currency\":\"KRW\"}"
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "null",
+            "",
+            "[]",
+            "{}",
+            "{\"id\":\"tp_9001\",\"status\":\"FAILED\"}",
+            "{\"id\":\"tp_9001\",\"status\":\"COMPLETED\",\"refPayoutId\":\"other\",\"amount\":{\"currency\":\"KRW\",\"value\":90000}}"
     })
     void incompleteOrUnrelatedReceiptCannotStopRecovery(String body) {
-        server.expect(requestTo(BASE_URL + "/v1/payouts/PO-9001"))
-                .andRespond(withSuccess(body, org.springframework.http.MediaType.APPLICATION_JSON));
-        var result = gateway.getStatus("PO-9001", IDEMPOTENCY_KEY);
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
+
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts/tp_9001"))
+                .andRespond(withSuccess(body, MediaType.TEXT_PLAIN));
+
+        var result = gateway.getStatus("tp_9001", "seller-payout:PO-1");
         assertEquals(PayoutTransferStatus.UNKNOWN, result.status());
-        assertEquals("PO-9001", result.providerTransferId());
-        server.verify();
+        assertEquals("tp_9001", result.providerTransferId());
     }
 
     @Test
-    void mismatchedProviderIdCannotReplaceLookupIdentity() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts/PO-9001"))
-                .andRespond(withSuccess(receipt("OTHER"), org.springframework.http.MediaType.APPLICATION_JSON));
-        var result = gateway.getStatus("PO-9001", IDEMPOTENCY_KEY);
-        assertEquals(PayoutTransferStatus.UNKNOWN, result.status());
-        assertEquals("PO-9001", result.providerTransferId());
+    void multipleMatchingReceiptsAreAmbiguousAndMismatchedProviderIdIsRejected() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
+
+        server.expect(request -> assertTrue(request.getURI().toString().contains("/v2/payouts?payoutDateGte=")))
+                .andRespond(withSuccess(encryptEnvelope(Map.of(
+                        "items", List.of(
+                                Map.of("id", "tp_a", "refPayoutId", "dup-key", "status", "COMPLETED",
+                                        "amount", Map.of("currency", "KRW", "value", 1000)),
+                                Map.of("id", "tp_b", "refPayoutId", "dup-key", "status", "COMPLETED",
+                                        "amount", Map.of("currency", "KRW", "value", 1000))
+                        )
+                )), MediaType.TEXT_PLAIN));
+
+        var dupResult = gateway.getStatus(null, "dup-key");
+        assertEquals(PayoutTransferStatus.UNKNOWN, dupResult.status());
+        assertEquals("PAYOUT_LOOKUP_AMBIGUOUS", dupResult.failureReason());
         server.verify();
+        server.reset();
+
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts/tp_9001"))
+                .andRespond(withSuccess(encryptEnvelope(Map.of(
+                        "id", "tp_other",
+                        "refPayoutId", "seller-payout:PO-1",
+                        "status", "COMPLETED",
+                        "amount", Map.of("currency", "KRW", "value", 90000)
+                )), MediaType.TEXT_PLAIN));
+
+        var mismatch = gateway.getStatus("tp_9001", "seller-payout:PO-1");
+        assertEquals(PayoutTransferStatus.UNKNOWN, mismatch.status());
+        assertEquals("tp_9001", mismatch.providerTransferId());
     }
 
     @Test
-    void multipleMatchingReceiptsAreAmbiguous() {
-        server.expect(requestTo(BASE_URL + "/v1/payouts?refPayoutId=" + IDEMPOTENCY_KEY))
-                .andRespond(withSuccess("[" + receipt("ONE") + "," + receipt("TWO") + "]",
-                        org.springframework.http.MediaType.APPLICATION_JSON));
-        var result = gateway.getStatus(null, IDEMPOTENCY_KEY);
+    void successWithoutProviderTransferIdRemainsUnknown() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsSellerPayoutTransferGateway gateway =
+                new TossPayoutsSellerPayoutTransferGateway(restTemplate, objectMapper, configuredProps());
+
+        server.expect(requestTo("https://api.tosspayments.com/v2/payouts"))
+                .andRespond(withSuccess(encryptEnvelope(Map.of(
+                        "refPayoutId", "seller-payout:PO-1",
+                        "status", "COMPLETED",
+                        "amount", Map.of("currency", "KRW", "value", 90000)
+                )), MediaType.TEXT_PLAIN));
+
+        var result = gateway.transfer(new SellerPayoutTransferGateway.TransferRequest(
+                "PO-1", "SELLER-1", "tok_acc", new BigDecimal("90000"), "KRW", "seller-payout:PO-1"));
         assertEquals(PayoutTransferStatus.UNKNOWN, result.status());
-        assertEquals("PAYOUT_LOOKUP_AMBIGUOUS", result.failureReason());
         assertNull(result.providerTransferId());
-        server.verify();
     }
 }

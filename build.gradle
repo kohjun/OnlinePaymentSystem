@@ -142,7 +142,9 @@ tasks.register('integrationTest', Test) {
             'committedPayoutRecoversByLookupWithoutResubmission',
             'disputeResolutionPreservesPayoutGuardsAcrossInstances',
             'noAuthorizationProofReleasesFailedCheckoutAtomically',
-            'winnerCheckoutCompletesThroughTemporalTossAndPayoutLedger'
+            'winnerCheckoutCompletesThroughTemporalTossAndPayoutLedger',
+            'paidTicketSeatIsNeverSoldTwiceThroughTemporalCheckout',
+            'refundedTicketCheckoutReopensItsSeat'
     ] as Set
     useJUnitPlatform {
         includeTags 'integration'

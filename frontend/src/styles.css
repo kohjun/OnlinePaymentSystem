@@ -762,3 +762,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .checkout-recovery > svg { flex-shrink: 0; width: 22px; height: 22px; }
 .checkout-recovery > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .checkout-recovery p { margin: 4px 0 0; color: #6a5f53; font-size: 13px; }
+.checkout-recovery--va { align-items: flex-start; background: #faf6ef; padding: 16px; border: 1px solid var(--line-strong); border-radius: 6px; margin-bottom: 16px; }
+.va-deposit-box { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; color: var(--ink-soft); }
+.va-deposit-box small { color: var(--muted); font-size: 12px; }
+.payment-method-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.payment-method-picker .chip-button { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-height: 48px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--ink); text-align: left; }
+.payment-method-picker .chip-button small { color: var(--muted); font-size: 11px; }
+.payment-method-picker .chip-button.is-selected { border-color: var(--ink); background: var(--ink); color: var(--surface); }
+.payment-method-picker .chip-button.is-selected small { color: var(--sand-deep); }
+.payout-account__kyc { display: inline-block; margin-top: 4px; color: var(--accent); font-size: 11px; font-weight: 600; }
+.payout-fee-breakdown small, .payout-row-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.statements-list { border-top: 2px solid var(--ink); background: var(--surface); margin-bottom: 24px; }
+.statements-list article { display: grid; grid-template-columns: minmax(200px, 1.4fr) repeat(3, minmax(110px, .7fr)); gap: 14px; padding: 12px 15px; border-bottom: 1px solid var(--line); align-items: center; }
+.statements-list span, .statements-list small { display: block; color: var(--muted); font-size: 11px; }
+.statements-list strong { display: block; margin: 2px 0; font-size: 14px; }

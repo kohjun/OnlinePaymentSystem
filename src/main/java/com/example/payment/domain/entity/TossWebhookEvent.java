@@ -40,6 +40,9 @@ public class TossWebhookEvent {
     @Column(name = "payment_status")
     private String paymentStatus;
 
+    @Column(name = "resource_id")
+    private String resourceId;
+
     @Column(name = "raw_payload", nullable = false, columnDefinition = "TEXT")
     private String rawPayload;
 

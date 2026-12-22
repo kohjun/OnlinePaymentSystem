@@ -79,6 +79,9 @@ app:
   outbox:
     enabled: true
   payout:
+    platform-fee-rate: ${PLATFORM_FEE_RATE:0.100000}
+    scheduled-delay-days: ${PAYOUT_SCHEDULED_DELAY_DAYS:1}
+    auto-settlement-enabled: ${PAYOUT_AUTO_SETTLEMENT_ENABLED:true}
     transfer:
       provider: ${PAYOUT_TRANSFER_PROVIDER:}
       external-adapter-enabled: ${PAYOUT_TRANSFER_ADAPTER_ENABLED:false}
@@ -86,8 +89,13 @@ app:
         # 수납용 TOSS_SECRET_KEY와 분리한다. 지급대행은 돈이 나가는
         # 방향이라 권한과 회전 주기를 따로 관리해야 한다.
         secret-key: ${PAYOUT_TOSS_SECRET_KEY:}
+        security-key: ${PAYOUT_TOSS_SECURITY_KEY:}
         base-url: ${PAYOUT_TOSS_BASE_URL:https://api.tosspayments.com}
         mode: ${PAYOUT_TOSS_MODE:live}
+        sandbox-simulator-enabled: false
+        default-schedule-type: ${PAYOUT_SCHEDULE_TYPE:SCHEDULED}
+        express-enabled: ${PAYOUT_EXPRESS_ENABLED:false}
+        payout-lead-days: ${PAYOUT_LEAD_DAYS:1}
         connect-timeout-ms: ${PAYOUT_TOSS_CONNECT_TIMEOUT_MS:5000}
         read-timeout-ms: ${PAYOUT_TOSS_READ_TIMEOUT_MS:30000}
       reconciliation:
@@ -156,6 +164,8 @@ payment:
     base-url: ${TOSS_BASE_URL:https://api.tosspayments.com}
     mode: live
     api-version: ${TOSS_API_VERSION:2022-11-16}
+    # 미입금 재고 반환, 환불 계좌, 입금 통보 처리가 끝나기 전에는 켜지 않는다(README의 Virtual account 참고).
+    virtual-account-enabled: ${TOSS_VIRTUAL_ACCOUNT_ENABLED:false}
     webhook:
       enabled: true
       path-token: ${TOSS_WEBHOOK_PATH_TOKEN}

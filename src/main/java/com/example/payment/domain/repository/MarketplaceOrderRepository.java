@@ -1,11 +1,13 @@
 package com.example.payment.domain.repository;
 
+import com.example.payment.domain.model.marketplace.FulfillmentStatus;
 import com.example.payment.domain.model.marketplace.MarketplaceOrder;
 import com.example.payment.domain.model.marketplace.MarketplaceOrderStatus;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.Collection;
@@ -30,6 +32,22 @@ public interface MarketplaceOrderRepository extends JpaRepository<MarketplaceOrd
     List<MarketplaceOrder> findBySellerIdOrderByCreatedAtDesc(String sellerId, Pageable pageable);
 
     Optional<MarketplaceOrder> findByOrderId(String orderId);
+
+    @Query("""
+            SELECT order.marketplaceOrderId
+            FROM MarketplaceOrder order
+            WHERE order.status = :status
+              AND order.fulfillmentStatus IN :fulfillmentStatuses
+              AND order.autoConfirmAt < :cutoff
+              AND order.buyerConfirmedAt IS NULL
+              AND order.disputedAt IS NULL
+            ORDER BY order.autoConfirmAt
+            """)
+    List<String> findAutoConfirmDueOrderIds(
+            @Param("status") MarketplaceOrderStatus status,
+            @Param("fulfillmentStatuses") Collection<FulfillmentStatus> fulfillmentStatuses,
+            @Param("cutoff") LocalDateTime cutoff
+    );
 
     Optional<MarketplaceOrder> findByPaymentId(String paymentId);
 

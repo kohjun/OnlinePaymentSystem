@@ -14,12 +14,16 @@ import type {
   NotificationInbox,
   MarketplaceOrder,
   Page,
+  PaymentConfig,
+  PaymentMethodChoice,
   RaffleStatus,
   QueueStatus,
   SaleEventInput,
+  SandboxStatus,
   SellerListing,
   SellerListingInput,
   SellerProfile,
+  SettlementStatement,
   ShippingAddress,
   SystemHealth,
   SellerPayout,
@@ -340,10 +344,36 @@ export const api = {
     { method: 'PATCH', body: JSON.stringify({ fulfillmentStatus, trackingCarrier, trackingNumber }) }
   ),
   sellerPayouts: (sellerId: string) => request<SellerPayout[]>(`/api/sellers/${encodeURIComponent(sellerId)}/payouts`),
+  releaseSellerPayout: (sellerId: string, payoutId: string) =>
+    request<SellerPayout>(`/api/sellers/${encodeURIComponent(sellerId)}/payouts/${encodeURIComponent(payoutId)}/release`, { method: 'POST' }),
+  sellerStatements: (sellerId: string) =>
+    request<SettlementStatement[]>(`/api/sellers/${encodeURIComponent(sellerId)}/statements`),
+  generateSellerStatement: (sellerId: string) =>
+    request<SettlementStatement>(`/api/sellers/${encodeURIComponent(sellerId)}/statements/generate`, { method: 'POST' }),
   sellerPayoutAccount: () => optionalRequest<SellerPayoutAccount>('/api/c2c/seller/payout-account'),
   submitSellerPayoutAccount: (body: SellerPayoutAccountInput) => request<SellerPayoutAccount>('/api/c2c/seller/payout-account', {
     method: 'POST', body: JSON.stringify(body)
   }),
+  syncSellerPayoutAccount: () => request<SellerPayoutAccount>('/api/c2c/seller/payout-account/sync', { method: 'POST' }),
+  sandboxStatus: async (): Promise<SandboxStatus> => {
+    try {
+      return await request<SandboxStatus>('/api/sandbox/toss-v2/status');
+    } catch {
+      return { enabled: false };
+    }
+  },
+  sandboxApproveSellerKyc: (sellerId: string) => request<{ sellerId: string; providerSellerId: string; providerSellerStatus: string }>(
+    `/api/sandbox/toss-v2/sellers/${encodeURIComponent(sellerId)}/approve-kyc`,
+    { method: 'POST' }
+  ),
+  sandboxSettlePayout: (payoutId: string, outcome: 'COMPLETED' | 'FAILED' = 'COMPLETED') => request<{ payoutId: string; outcome: string; transferStatus: string; providerTransferId?: string }>(
+    `/api/sandbox/toss-v2/payouts/${encodeURIComponent(payoutId)}/settle?outcome=${encodeURIComponent(outcome)}`,
+    { method: 'POST' }
+  ),
+  sandboxRunSettlementCycle: () => request<{ autoConfirmedOrders: number; submittedPayouts: number }>(
+    '/api/sandbox/toss-v2/settlement-cycle/run',
+    { method: 'POST' }
+  ),
   adminOperationQueues: (limit = 20) => request<AdminOperationsQueues>(`/api/admin/operations/queues?limit=${limit}`),
   adminOperationAudit: (limit = 100) => request<AdminOperationsAudit>(`/api/admin/operations/audit?limit=${limit}`),
   executeAdminOperation: (queue: string, itemId: string, action: string, note?: string) => request(
@@ -418,11 +448,12 @@ export const api = {
   reportListing: (listingId: string, reason: string, details: string) => request('/api/c2c/reports', {
     method: 'POST', body: JSON.stringify({ targetType: 'LISTING', targetId: listingId, reason, details })
   }),
+  paymentConfig: () => request<PaymentConfig>('/api/payments/health'),
   createIntent: (
     eventId: string,
     checkoutType: 'DIRECT' | 'RAFFLE_WINNER' | 'AUCTION_WINNER',
     amount: number,
-    options?: { seatId?: string; shippingAddressId?: string }
+    options?: { seatId?: string; shippingAddressId?: string; paymentMethod?: PaymentMethodChoice }
   ) => {
     const suffix = checkoutType === 'DIRECT'
       ? 'checkout/toss/intents'
@@ -431,6 +462,7 @@ export const api = {
         : 'auction/winner-checkout/toss/intents';
     // 서버는 같은 사이트 경로와 허용된 출처만 받는다. 결제창에 넘길 때 현재 출처를 붙인다.
     const basePath = '/app/';
+    const chosenMethod = options?.paymentMethod ?? 'CREDIT_CARD';
     return request<TossIntent>(`/api/marketplace/events/${encodeURIComponent(eventId)}/${suffix}`, {
       method: 'POST',
       body: JSON.stringify({
@@ -442,7 +474,7 @@ export const api = {
         paymentInfo: {
           amount,
           currency: 'KRW',
-          paymentMethod: 'CREDIT_CARD',
+          paymentMethod: chosenMethod,
           successUrl: `${basePath}?tossResult=success`,
           failUrl: `${basePath}?tossResult=fail`
         }
@@ -479,7 +511,11 @@ declare global {
   }
 }
 
-export async function openTossPayment(intent: TossIntent, customerName: string) {
+export async function openTossPayment(
+  intent: TossIntent,
+  customerName: string,
+  paymentMethod?: PaymentMethodChoice
+) {
   if (!window.TossPayments) throw new ApiError('Toss Payments SDK를 불러오지 못했습니다.', 503, 'TOSS_SDK_UNAVAILABLE');
 
   // 결제창(payment)은 'API 개별 연동 키'의 클라이언트 키만 받는다.
@@ -499,13 +535,43 @@ export async function openTossPayment(intent: TossIntent, customerName: string) 
   const toss = window.TossPayments(intent.clientKey);
   // widgets()가 아니라 payment(). 결제창 방식이며 API 개별 연동 키를 쓴다.
   const payment = toss.payment({ customerKey: intent.customerKey });
-  await payment.requestPayment({
-    method: 'CARD',
+  const selected = (intent.paymentMethod || paymentMethod || 'CREDIT_CARD').toUpperCase();
+  const basePayload: Record<string, unknown> = {
     amount: { currency: intent.currency, value: Number(intent.amount) },
     orderId: intent.orderId,
     orderName: intent.orderName,
     successUrl: new URL(intent.successUrl, window.location.origin).toString(),
     failUrl: new URL(intent.failUrl, window.location.origin).toString(),
     customerName
+  };
+
+  if (selected === 'BANK_TRANSFER') {
+    await payment.requestPayment({ ...basePayload, method: 'TRANSFER' });
+    return;
+  }
+  if (selected === 'VIRTUAL_ACCOUNT') {
+    await payment.requestPayment({
+      ...basePayload,
+      method: 'VIRTUAL_ACCOUNT',
+      virtualAccount: {
+        cashReceipt: { type: '소득공제' },
+        useEscrow: true,
+        validHours: 24
+      }
+    });
+    return;
+  }
+  if (selected === 'TOSS_PAY') {
+    await payment.requestPayment({
+      ...basePayload,
+      method: 'CARD',
+      card: { flowMode: 'DIRECT', easyPay: 'TOSSPAY' }
+    });
+    return;
+  }
+
+  await payment.requestPayment({
+    ...basePayload,
+    method: 'CARD'
   });
 }

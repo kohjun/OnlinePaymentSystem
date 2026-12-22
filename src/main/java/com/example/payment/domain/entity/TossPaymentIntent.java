@@ -122,6 +122,18 @@ public class TossPaymentIntent {
     @Column(name = "fail_url", columnDefinition = "TEXT")
     private String failUrl;
 
+    @Column(name = "virtual_account_bank", length = 60)
+    private String virtualAccountBank;
+
+    @Column(name = "virtual_account_number", length = 100)
+    private String virtualAccountNumber;
+
+    @Column(name = "virtual_account_due_date")
+    private LocalDateTime virtualAccountDueDate;
+
+    @Column(name = "depositor_name", length = 120)
+    private String depositorName;
+
     @Column(name = "expires_at", nullable = false)
     private LocalDateTime expiresAt;
 

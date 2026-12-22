@@ -18,6 +18,7 @@ import com.example.payment.presentation.dto.request.ReservationOnlyRequest;
 import com.example.payment.presentation.dto.request.CompleteReservationRequest;
 import com.example.payment.presentation.dto.response.ReservationResponse;
 import com.example.payment.presentation.dto.response.CompleteReservationResponse;
+import com.example.payment.infrastructure.gateway.TossPaymentsProperties;
 import com.example.payment.infrastructure.security.AuthorizationGuard;
 import com.example.payment.infrastructure.util.RateLimiter;
 
@@ -34,6 +35,7 @@ public class ReservationController {
     private final RateLimiter rateLimiter;
     private final CheckoutPricingService checkoutPricingService;
     private final AuthorizationGuard authorizationGuard;
+    private final TossPaymentsProperties tossPaymentsProperties;
 
     @Value("${app.checkout.public-complete-enabled:false}")
     private boolean publicCompleteEnabled;
@@ -60,6 +62,17 @@ public class ReservationController {
                     .status("FAILED")
                     .errorCode("DIRECT_COMPLETE_DISABLED")
                     .message("Direct complete reservation API is disabled. Use Toss Payments intent/confirm checkout.")
+                    .correlationId(request.getCorrelationId())
+                    .build());
+        }
+
+        String paymentMethodProblem = tossPaymentsProperties.paymentMethodProblem(
+                request.getPaymentInfo().getPaymentMethod());
+        if (paymentMethodProblem != null) {
+            return ResponseEntity.badRequest().body(CompleteReservationResponse.builder()
+                    .status("FAILED")
+                    .errorCode("VIRTUAL_ACCOUNT_DISABLED")
+                    .message(paymentMethodProblem)
                     .correlationId(request.getCorrelationId())
                     .build());
         }
