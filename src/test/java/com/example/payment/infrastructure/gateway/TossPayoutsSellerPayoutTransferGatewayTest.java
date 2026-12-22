@@ -56,7 +56,7 @@ class TossPayoutsSellerPayoutTransferGatewayTest {
     }
 
     @Test
-    void providerNameMatchesConditionalPropertyAndContractVerificationDependsOnJweKeys() {
+    void providerNameMatchesConditionalPropertyAndContractStaysUnverifiedEvenWithJweKeys() {
         ConditionalOnProperty annotation =
                 TossPayoutsSellerPayoutTransferGateway.class.getAnnotation(ConditionalOnProperty.class);
         assertNotNull(annotation);
@@ -69,9 +69,9 @@ class TossPayoutsSellerPayoutTransferGatewayTest {
                 new TossPayoutsSellerPayoutTransferGateway(new RestTemplate(), objectMapper, new TossPayoutsProperties());
         assertFalse(missingSecurityKey.providerContractVerified());
 
-        TossPayoutsSellerPayoutTransferGateway verified =
+        TossPayoutsSellerPayoutTransferGateway configured =
                 new TossPayoutsSellerPayoutTransferGateway(new RestTemplate(), objectMapper, configuredProps());
-        assertTrue(verified.providerContractVerified());
+        assertFalse(configured.providerContractVerified());
     }
 
     @Test

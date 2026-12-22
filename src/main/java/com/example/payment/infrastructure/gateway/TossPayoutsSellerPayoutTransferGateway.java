@@ -65,7 +65,9 @@ public class TossPayoutsSellerPayoutTransferGateway implements SellerPayoutTrans
 
     @Override
     public boolean providerContractVerified() {
-        return properties != null && properties.isV2JweConfigured();
+        // 키가 있다고 계약이 확인된 것은 아니다. 토스 계약과 테스트 환경 증빙이 갖춰질 때까지 상용 지급을 막는다.
+        // 남은 조건은 docs/payout-provider-contract.md의 '운영에서 켜기 전에 필요한 것'에 있다.
+        return false;
     }
 
     @Override
