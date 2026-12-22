@@ -9,7 +9,6 @@ import com.example.payment.application.temporal.CompleteReservationActivitiesImp
 import com.example.payment.application.temporal.CompleteReservationWorkflow;
 import com.example.payment.application.temporal.CompleteReservationWorkflowImpl;
 import com.example.payment.application.temporal.ReservationWorkflowCommand;
-import com.example.payment.domain.entity.InventoryReservationRecord;
 import com.example.payment.domain.entity.InventorySyncIssue;
 import com.example.payment.domain.exception.ReservationException;
 import com.example.payment.domain.model.inventory.Inventory;
@@ -213,7 +212,7 @@ class ReservationUnknownHoldIntegrationTest extends TestcontainersIntegrationSup
         }).when(responseLost).reserveResource(anyString(), anyInt(), any(), anyString());
 
         assertThrows(ReservationException.class, () -> reserveStandalone(
-                new ReservationService(cacheService, responseLost, reservations, issueService)));
+                new ReservationService(cacheService, responseLost, reservations, issueService, holds)));
 
         assertRedis(STOCK, 0);
         assertTrue(issuesForProduct().isEmpty());
@@ -222,14 +221,14 @@ class ReservationUnknownHoldIntegrationTest extends TestcontainersIntegrationSup
     @Test
     void standaloneReservationThatTheDatabaseRejectedIsReturnedAfterRedisRecovers() throws Exception {
         cacheOnlyTheReserveScript();
-        InventoryReservationRecordRepository failing = mock(InventoryReservationRecordRepository.class);
-        when(failing.saveAndFlush(any(InventoryReservationRecord.class))).thenAnswer(invocation -> {
+        InventoryHoldService failing = mock(InventoryHoldService.class);
+        when(failing.recordStandaloneHold(anyString(), anyString(), anyString(), anyInt(), any())).thenAnswer(invocation -> {
             redisCli("CLIENT", "PAUSE", "60000", "WRITE");
             throw new DataAccessResourceFailureException("connection lost");
         });
 
         assertThrows(ReservationException.class, () -> reserveStandalone(
-                new ReservationService(cacheService, redis, failing, issueService)));
+                new ReservationService(cacheService, redis, reservations, issueService, failing)));
 
         assertEquals("ROLLBACK_RELEASE_REQUIRED", onlyIssue().getIssueType());
         redisCli("CLIENT", "UNPAUSE");

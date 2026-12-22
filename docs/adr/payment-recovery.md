@@ -41,6 +41,8 @@ The legacy complete-reservation activity retries under one reservation ID, so a 
 
 The standalone reservation API (ReservationService.reserveInventory) creates a new reservation ID per request and never retries under it, so it calls releaseUncertainResource as soon as the reserve result is unknown or the DB save fails. If that release fails, it records ROLLBACK_RELEASE_REQUIRED in its own transaction; if the DB is also unavailable, only an error log with the reservation ID, product and quantity remains.
 
+A standalone reservation row and its DB inventory change commit together, marked source_type STANDALONE_RESERVATION. Confirmation, cancellation, Saga rollback and expiry then change DB and Redis by the same quantity. If Redis grants a hold that DB stock cannot back, the hold is returned and the caller sees insufficient stock. Cancellation through this API returns stock before the refund and does not check payment state, so it only touches DB inventory for rows with this marker. When confirmation fails after payment, the reservation is cancelled as well; otherwise CONFIRM_DB_APPLY_REQUIRED could later confirm a refunded reservation. Rows without the marker keep the old behavior: cancellation returns Redis only.
+
 Reconciliation never releases Redis for a reservation that is RESERVED or CONFIRMED in the DB. A release record left by an earlier failed attempt is resolved without touching the live hold; a later expiry or cancellation writes its own record.
 
 Fulfillment, purchase confirmation, cancellation and new payout claims use the marketplace order lock. The payout transfer is claimed before provider IO. A transfer already in flight that succeeds after refund blocking is marked RECOVERY_REQUIRED, not silently restored to normal released status.
@@ -69,6 +71,8 @@ Webhooks are persisted signals, not authoritative financial state. A worker with
 4. Monitor everysale.payment.recovery.pending, everysale.payment.recovery.oldest.seconds and everysale.inventory.sync.oldest.seconds. Escalate payment waits above 1800 seconds, exhausted sync retries, and increasing projection lag.
 5. Before V50, inspect multiple PROCESSING/UNKNOWN refunds per payment. Migration intentionally fails closed on conflicting active operations; reconcile them with provider evidence, not automatic row deletion.
 6. V51 intentionally leaves preexisting reservations UNTRACKED. Do not backfill NOT_STARTED from an absent payment row or clear a STARTED marker. Review old authenticated holds with provider evidence. Deploy only with canonical writers using the shared reservation lock; keep legacy payment APIs disabled and do not mix workers that can authorize outside this protocol.
+
+7. Standalone reservations created before source_type STANDALONE_RESERVATION existed never reduced DB inventory, so expiry fails with "Inventory reserved count mismatch" or, if another hold covers the quantity, returns that hold's stock. They cannot be told apart automatically from pre-V51 workflow holds. Before deploying, keep app.checkout.legacy-reservation-api-enabled=false and look for RESERVED rows with source_type NULL, authorization_state UNTRACKED and no order or payment. Treat a row as standalone only if inventory.reserved_quantity equals the sum of the product's other RESERVED rows. For such a row, in one transaction set its status to CANCELLED and insert a PENDING RELEASE_REDIS_REQUIRED row in inventory_sync_issues; leave the inventory row unchanged. Reconciliation then returns the Redis quantity once.
 
 ## Rollout Limits
 
