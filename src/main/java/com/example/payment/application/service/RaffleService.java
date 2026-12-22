@@ -398,7 +398,9 @@ public class RaffleService {
                 "래플 " + event.getSaleEventId() + "의 결제 기회가 다음 순위 응모자에게 넘어갑니다.",
                 "RAFFLE_WINNER",
                 expired.getWinnerId(),
+                // 추첨 당첨자는 모두 순번 1이므로 고객 ID까지 넣어야 당첨마다 키가 고유하다.
                 "raffle:" + event.getSaleEventId() + ":offer-expired:" + expired.getOfferSequence()
+                        + ":" + expired.getCustomerId()
         );
         raffleEntryRepository.findById(expired.getEntryId()).ifPresent(entry -> {
             entry.setStatus(RaffleEntryStatus.NOT_SELECTED);
