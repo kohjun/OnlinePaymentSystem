@@ -100,7 +100,7 @@ describe('TicketPanel', () => {
 
     expect(await screen.findByRole('gridcell', { name: /A열 1번, 내 결제 확인 중/ })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /선택 좌석 Toss 결제/ }));
-    expect(checkout).toHaveBeenCalledWith('A2');
+    expect(checkout).toHaveBeenCalledWith('A2', 'CREDIT_CARD');
   });
 
   it('re-reads the seat map when a hold fails instead of claiming the seat', async () => {
