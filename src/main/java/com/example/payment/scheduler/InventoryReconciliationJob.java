@@ -22,12 +22,15 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
 @ConditionalOnProperty(name = "app.inventory.reconciliation.enabled", havingValue = "true")
 public class InventoryReconciliationJob {
+
+    private static final Set<String> LIVE_RESERVATION_STATUSES = Set.of("RESERVED", "CONFIRMED");
 
     private final InventoryRepository inventoryRepository;
     private final ResourceReservationService resourceReservationService;
@@ -70,11 +73,7 @@ public class InventoryReconciliationJob {
                 if ("RESERVE_RELEASE_REQUIRED".equals(issue.getIssueType())
                         || "ROLLBACK_RELEASE_REQUIRED".equals(issue.getIssueType())
                         || "RELEASE_REDIS_REQUIRED".equals(issue.getIssueType())) {
-                    resourceReservationService.releaseResource(
-                            "inventory:" + issue.getProductId(),
-                            issue.getQuantity(),
-                            issue.getReservationId()
-                    );
+                    releaseRedisHold(issue);
                     resolveIssue(issue.getIssueId());
                 } else {
                     if ("RESTORE_REDIS_REQUIRED".equals(issue.getIssueType())) {
@@ -90,6 +89,26 @@ public class InventoryReconciliationJob {
                 log.warn("Inventory synchronization issue retry failed: issueId={}, type={}",
                         issue.getIssueId(), issue.getIssueType(), failure);
             }
+        }
+    }
+
+    private void releaseRedisHold(InventorySyncIssue issue) {
+        // 선점 재시도는 같은 예약 번호를 쓴다. 기록이 남은 뒤 재시도가 성공했으면 Redis 수량은 그 선점의 것이다.
+        // 나중에 만료되거나 취소되면 그때 새 해제 기록이 남는다.
+        boolean live = inventoryReservationRecordRepository.findById(issue.getReservationId())
+                .filter(reservation -> LIVE_RESERVATION_STATUSES.contains(reservation.getStatus()))
+                .isPresent();
+        if (live) {
+            log.info("Redis release skipped for a live reservation: issueId={}, reservationId={}",
+                    issue.getIssueId(), issue.getReservationId());
+            return;
+        }
+        String resourceKey = "inventory:" + issue.getProductId();
+        if ("RESERVE_RELEASE_REQUIRED".equals(issue.getIssueType())) {
+            resourceReservationService.releaseUncertainResource(
+                    resourceKey, issue.getQuantity(), issue.getReservationId());
+        } else {
+            resourceReservationService.releaseResource(resourceKey, issue.getQuantity(), issue.getReservationId());
         }
     }
 

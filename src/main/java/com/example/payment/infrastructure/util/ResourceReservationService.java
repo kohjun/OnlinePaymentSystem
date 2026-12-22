@@ -113,6 +113,22 @@ public class ResourceReservationService {
      * 리소스 해제 (취소/롤백 시 사용)
      */
     public boolean releaseResource(String resourceKey, int quantity, String reservationId) {
+        return release(resourceKey, quantity, reservationId, false);
+    }
+
+    /**
+     * 선점 결과를 모르는 예약을 되돌린다.
+     *
+     * 선점됐으면 수량을 돌려놓고, 예약이 없으면 취소 표시를 남긴다. 제한 시간을 넘긴 선점 스크립트는
+     * 이 호출보다 늦게 실행될 수 있는데, 취소 표시가 있으면 수량을 바꾸지 않고 거절된다.
+     *
+     * 이후 같은 예약 번호로는 다시 선점할 수 없다. 번호를 재사용하는 재시도가 남아 있으면 부르지 않는다.
+     */
+    public boolean releaseUncertainResource(String resourceKey, int quantity, String reservationId) {
+        return release(resourceKey, quantity, reservationId, true);
+    }
+
+    private boolean release(String resourceKey, int quantity, String reservationId, boolean markMissing) {
         try {
             List<String> keys = Collections.singletonList(resourceKey);
 
@@ -122,7 +138,8 @@ public class ResourceReservationService {
                     SCRIPT_SERIALIZER,
                     keys,
                     String.valueOf(quantity),
-                    reservationId
+                    reservationId,
+                    markMissing ? "1" : "0"
             );
 
             Map<String, Object> result = readScriptResult(rawResult);

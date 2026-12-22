@@ -171,8 +171,28 @@ public class InventoryHoldService {
     @Transactional
     public boolean compensate(com.example.payment.application.temporal.ReservationWorkflowCommand command) {
         var reservation = reservationRepository.findByIdForUpdate(command.getReservationId()).orElse(null);
-        if (reservation != null) authorizationFence.closeBeforeAuthorization(reservation, command);
+        if (reservation == null) {
+            releaseUnrecordedHold(command);
+            return false;
+        }
+        authorizationFence.closeBeforeAuthorization(reservation, command);
         return compensateLocked(reservation);
+    }
+
+    /**
+     * DB에 예약이 없어도 Redis에는 선점이 남아 있거나 뒤늦게 생길 수 있다(응답 시간 초과, 커밋 실패).
+     * 워크플로가 선점 시도를 모두 끝낸 뒤에만 부르므로 취소 표시를 남겨도 재시도를 막지 않는다.
+     */
+    private void releaseUnrecordedHold(com.example.payment.application.temporal.ReservationWorkflowCommand command) {
+        try {
+            resourceReservationService.releaseUncertainResource(inventoryKey(command.getProductId()),
+                    command.getQuantity(), command.getReservationId());
+        } catch (RuntimeException failure) {
+            // 기록까지 실패하면 예외가 나가 워크플로가 보상을 다시 시도한다.
+            log.warn("Uncertain Redis hold release queued: reservationId={}", command.getReservationId());
+            inventorySyncIssueService.record(command.getReservationId(), command.getProductId(),
+                    command.getQuantity(), "RESERVE_RELEASE_REQUIRED", failure);
+        }
     }
 
     private boolean compensateLocked(InventoryReservationRecord reservation) {
