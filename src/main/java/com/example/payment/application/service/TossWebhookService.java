@@ -15,8 +15,6 @@ import com.example.payment.domain.repository.SellerProfileRepository;
 import com.example.payment.domain.repository.TossWebhookEventRepository;
 import com.example.payment.infrastructure.gateway.TossPayoutJweCodec;
 import com.example.payment.infrastructure.gateway.TossPayoutsProperties;
-import com.example.payment.infrastructure.gateway.TossPayoutsSellerOnboardingGateway;
-import com.example.payment.infrastructure.gateway.TossPayoutsSellerPayoutTransferGateway;
 import com.example.payment.infrastructure.gateway.TossPaymentsGateway;
 import com.example.payment.infrastructure.gateway.TossPaymentsProperties;
 import com.example.payment.infrastructure.util.IdGenerator;
@@ -26,14 +24,13 @@ import tools.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
-
-import java.math.BigDecimal;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -82,6 +79,8 @@ public class TossWebhookService {
     private SellerProfileRepository sellerProfileRepository;
     private SellerPayoutAccountRepository sellerPayoutAccountRepository;
     private MarketplaceNotificationService notificationService;
+    private ObjectProvider<SellerPayoutTransferGateway> payoutTransferGatewayProvider;
+    private ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider;
 
     @Autowired(required = false)
     public void setSettlementWebhookDependencies(
@@ -92,7 +91,9 @@ public class TossWebhookService {
             PayoutTransferClaimWriter payoutTransferClaimWriter,
             SellerProfileRepository sellerProfileRepository,
             SellerPayoutAccountRepository sellerPayoutAccountRepository,
-            MarketplaceNotificationService notificationService
+            MarketplaceNotificationService notificationService,
+            ObjectProvider<SellerPayoutTransferGateway> payoutTransferGatewayProvider,
+            ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider
     ) {
         this.jweCodec = jweCodec;
         this.tossPayoutsProperties = tossPayoutsProperties;
@@ -102,6 +103,8 @@ public class TossWebhookService {
         this.sellerProfileRepository = sellerProfileRepository;
         this.sellerPayoutAccountRepository = sellerPayoutAccountRepository;
         this.notificationService = notificationService;
+        this.payoutTransferGatewayProvider = payoutTransferGatewayProvider;
+        this.onboardingGatewayProvider = onboardingGatewayProvider;
     }
 
     @Transactional
@@ -222,8 +225,6 @@ public class TossWebhookService {
 
         String providerTransferId = firstText(data, "id", "payoutId");
         String refPayoutId = firstText(data, "refPayoutId");
-        String statusText = defaultText(firstText(data, "status"), "");
-        PayoutTransferStatus mappedStatus = TossPayoutsSellerPayoutTransferGateway.mapTossPayoutStatus(statusText);
 
         SellerPayoutTransfer transfer = null;
         if (hasText(refPayoutId)) {
@@ -236,28 +237,25 @@ public class TossWebhookService {
             throw new IllegalStateException("Payout transfer not found for webhook event: " + event.getEventId());
         }
 
-        JsonNode amountNode = data.get("amount");
-        BigDecimal amount = (amountNode != null && amountNode.isObject()
-                && amountNode.hasNonNull("value") && amountNode.get("value").isNumber())
-                ? amountNode.get("value").decimalValue()
-                : null;
-        String currency = amountNode != null && amountNode.isObject() ? firstText(amountNode, "currency") : null;
-        JsonNode errorNode = data.get("error");
-        String errorCode = errorNode != null && errorNode.isObject() ? firstText(errorNode, "code") : null;
-        String errorMessage = errorNode != null && errorNode.isObject() ? firstText(errorNode, "message") : null;
-        String failureReason = hasText(errorCode)
-                ? (hasText(errorMessage) ? errorCode + ": " + errorMessage : errorCode)
-                : errorMessage;
-
-        SellerPayoutTransferGateway.TransferResult result = new SellerPayoutTransferGateway.TransferResult(
-                mappedStatus,
-                hasText(providerTransferId) ? providerTransferId : transfer.getProviderTransferId(),
-                failureReason,
-                hasText(refPayoutId) ? refPayoutId : transfer.getIdempotencyKey(),
-                amount,
-                currency
-        );
+        // 본문은 누구나 만들 수 있는 신호일 뿐이다. 상태와 금액은 제공자에게 조회한 결과만 반영한다.
+        SellerPayoutTransferGateway gateway = payoutTransferGatewayProvider.getIfAvailable();
+        if (gateway == null || transfer.getProvider() == null
+                || !transfer.getProvider().equalsIgnoreCase(gateway.providerName())) {
+            throw new IllegalStateException("Payout provider is unavailable for webhook event: " + event.getEventId());
+        }
+        String lookupId = transfer.getProviderTransferId();
+        if (!hasText(lookupId) && hasText(providerTransferId) && providerTransferId.matches("[A-Za-z0-9_-]+")) {
+            // 송금 응답을 잃은 건은 이벤트의 ID로 찾아본다. 참조값이 다른 답은 게이트웨이와 observe가 거른다.
+            lookupId = providerTransferId;
+        }
+        SellerPayoutTransferGateway.TransferResult result = gateway.getStatus(lookupId, transfer.getIdempotencyKey());
+        if (result == null || result.status() == null || result.status() == PayoutTransferStatus.UNKNOWN) {
+            throw new IllegalStateException("Payout status is not confirmed by the provider: " + event.getEventId());
+        }
         SellerPayoutTransfer updated = payoutTransferClaimWriter.observe(transfer.getTransferId(), result);
+        if (updated.getStatus() == PayoutTransferStatus.UNKNOWN) {
+            throw new IllegalStateException("Payout receipt does not match the transfer: " + event.getEventId());
+        }
         if (notificationService != null && updated.getStatus() == PayoutTransferStatus.SUCCEEDED) {
             String sellerId = findSellerIdByPayout(updated.getPayoutId());
             if (hasText(sellerId)) {
@@ -284,11 +282,20 @@ public class TossWebhookService {
         JsonNode data = body.has("data") && body.get("data").isObject() ? body.get("data") : body;
 
         String providerSellerId = firstText(data, "id", "sellerId");
-        String statusText = firstText(data, "status");
-        if (!hasText(providerSellerId) || !hasText(statusText)) {
-            throw new IllegalStateException("Seller webhook missing id or status: " + event.getEventId());
+        if (!hasText(providerSellerId)) {
+            throw new IllegalStateException("Seller webhook missing id: " + event.getEventId());
         }
-        ProviderSellerStatus mapped = TossPayoutsSellerOnboardingGateway.mapSellerStatus(statusText);
+        if (sellerProfileRepository.findByProviderSellerId(providerSellerId).isEmpty()) {
+            throw new IllegalStateException("Seller profile not found for providerSellerId=" + providerSellerId);
+        }
+        SellerOnboardingGateway gateway = onboardingGatewayProvider.getIfAvailable();
+        SellerOnboardingGateway.SellerOnboardingResult result =
+                gateway != null ? gateway.getSellerStatus(providerSellerId) : null;
+        if (result == null || !result.statusConfirmed() || !providerSellerId.equals(result.providerSellerId())) {
+            throw new IllegalStateException("Seller status is not confirmed by the provider: " + event.getEventId());
+        }
+        ProviderSellerStatus mapped = result.status();
+        // 조회하는 사이 계좌가 다시 제출되면 셀러 ID가 비워진다. 조회 뒤에 다시 읽어 이전 ID를 되살리지 않는다.
         SellerProfile seller = sellerProfileRepository.findByProviderSellerId(providerSellerId)
                 .orElseThrow(() -> new IllegalStateException("Seller profile not found for providerSellerId=" + providerSellerId));
         seller.setProviderSellerStatus(mapped);
@@ -297,7 +304,6 @@ public class TossWebhookService {
 
         if (sellerPayoutAccountRepository != null) {
             sellerPayoutAccountRepository.findBySellerId(seller.getSellerId()).ifPresent(account -> {
-                account.setProviderSellerId(providerSellerId);
                 account.setProviderSellerStatus(mapped);
                 sellerPayoutAccountRepository.save(account);
             });

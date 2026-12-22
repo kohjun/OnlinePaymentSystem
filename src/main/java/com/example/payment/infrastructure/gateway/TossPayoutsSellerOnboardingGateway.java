@@ -100,7 +100,11 @@ public class TossPayoutsSellerOnboardingGateway implements SellerOnboardingGatew
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.GET, entity, String.class);
             return parseSellerResponse(response.getBody(), null);
         } catch (HttpStatusCodeException e) {
-            return parseErrorResponse(e.getResponseBodyAsString(), null, "HTTP_" + e.getStatusCode().value());
+            // 조회 오류는 심사 결과가 아니다. REJECTED로 바꾸면 정상 셀러의 상태를 덮어쓴다.
+            SellerOnboardingResult error = parseErrorResponse(
+                    e.getResponseBodyAsString(), null, "HTTP_" + e.getStatusCode().value());
+            return new SellerOnboardingResult(false, PROVIDER_NAME, providerSellerId, null,
+                    ProviderSellerStatus.UNREGISTERED, error.errorCode(), error.errorMessage());
         } catch (RuntimeException e) {
             return new SellerOnboardingResult(false, PROVIDER_NAME, providerSellerId, null,
                     ProviderSellerStatus.UNREGISTERED, "TOSS_SELLER_STATUS_ERROR", e.getMessage());

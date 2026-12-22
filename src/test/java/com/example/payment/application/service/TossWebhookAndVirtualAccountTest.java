@@ -20,6 +20,7 @@ import com.example.payment.infrastructure.gateway.TossPaymentsGateway;
 import com.example.payment.infrastructure.gateway.TossPaymentsProperties;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
@@ -34,7 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -109,6 +109,15 @@ class TossWebhookAndVirtualAccountTest {
         SellerProfileRepository sellerRepo = mock(SellerProfileRepository.class);
         SellerPayoutAccountRepository accountRepo = mock(SellerPayoutAccountRepository.class);
         MarketplaceNotificationService notifService = mock(MarketplaceNotificationService.class);
+        SellerPayoutTransferGateway payoutGateway = mock(SellerPayoutTransferGateway.class);
+        SellerOnboardingGateway onboardingGateway = mock(SellerOnboardingGateway.class);
+        when(payoutGateway.providerName()).thenReturn("TOSS_PAYOUTS");
+        @SuppressWarnings("unchecked")
+        ObjectProvider<SellerPayoutTransferGateway> payoutGateways = mock(ObjectProvider.class);
+        when(payoutGateways.getIfAvailable()).thenReturn(payoutGateway);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<SellerOnboardingGateway> onboardingGateways = mock(ObjectProvider.class);
+        when(onboardingGateways.getIfAvailable()).thenReturn(onboardingGateway);
 
         TossWebhookService webhookService = new TossWebhookService(
                 whRepo, payRepo, intentService, orderService, paymentsGateway,
@@ -117,7 +126,7 @@ class TossWebhookAndVirtualAccountTest {
         );
         webhookService.setSettlementWebhookDependencies(
                 jweCodec, payoutsProps, transferRepo, payoutRepo,
-                claimWriter, sellerRepo, accountRepo, notifService
+                claimWriter, sellerRepo, accountRepo, notifService, payoutGateways, onboardingGateways
         );
 
         when(whRepo.findByDedupeKey(any())).thenReturn(Optional.empty());
@@ -157,8 +166,13 @@ class TossWebhookAndVirtualAccountTest {
         ), TEST_HEX_KEY);
         SellerPayoutTransfer existingTransfer = SellerPayoutTransfer.builder()
                 .transferId("PTR-55").payoutId("PO-55").idempotencyKey("seller-payout:PO-55")
-                .providerTransferId("tp_live_55").amount(new BigDecimal("85480")).currency("KRW")
+                .provider("TOSS_PAYOUTS").providerTransferId("tp_live_55")
+                .amount(new BigDecimal("85480")).currency("KRW")
                 .status(PayoutTransferStatus.PROCESSING).build();
+        SellerPayoutTransferGateway.TransferResult providerReceipt = new SellerPayoutTransferGateway.TransferResult(
+                PayoutTransferStatus.SUCCEEDED, "tp_live_55", null, "seller-payout:PO-55",
+                new BigDecimal("85480"), "KRW");
+        when(payoutGateway.getStatus("tp_live_55", "seller-payout:PO-55")).thenReturn(providerReceipt);
         when(transferRepo.findByIdempotencyKey("seller-payout:PO-55")).thenReturn(Optional.of(existingTransfer));
         when(claimWriter.observe(eq("PTR-55"), any())).thenReturn(SellerPayoutTransfer.builder()
                 .transferId("PTR-55").payoutId("PO-55").amount(new BigDecimal("85480"))
@@ -172,8 +186,7 @@ class TossWebhookAndVirtualAccountTest {
                 .rawPayload(jweCodec.decryptToJson(encryptedPayout, TEST_HEX_KEY))
                 .build();
         webhookService.processEvent(payoutEvent);
-        verify(claimWriter).observe(eq("PTR-55"), argThat(r ->
-                r.status() == PayoutTransferStatus.SUCCEEDED && "tp_live_55".equals(r.providerTransferId())));
+        verify(claimWriter).observe("PTR-55", providerReceipt);
         verify(notifService).notifySeller(eq("SELLER-55"), eq("PAYOUT_RELEASED"), any(), any(), any(), any(), any());
 
         // 3) seller.changed APPROVED webhook
@@ -183,6 +196,8 @@ class TossWebhookAndVirtualAccountTest {
         when(sellerRepo.findByProviderSellerId("ts_55")).thenReturn(Optional.of(seller));
         when(accountRepo.findBySellerId("SELLER-55")).thenReturn(Optional.of(SellerPayoutAccount.builder()
                 .payoutAccountId("PA-55").sellerId("SELLER-55").build()));
+        when(onboardingGateway.getSellerStatus("ts_55")).thenReturn(new SellerOnboardingGateway.SellerOnboardingResult(
+                true, "TOSS_PAYOUTS", "ts_55", "ESSELLER55", ProviderSellerStatus.APPROVED, null, null));
 
         webhookService.processEvent(TossWebhookEvent.builder()
                 .eventId("EV-SL-55").eventType("seller.changed")

@@ -5,8 +5,11 @@ import com.example.payment.domain.model.marketplace.ProviderSellerStatus;
 import com.example.payment.domain.model.marketplace.SellerBusinessType;
 import com.nimbusds.jose.JWEObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
@@ -24,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class TossPayoutJweAndOnboardingTest {
@@ -120,5 +124,29 @@ class TossPayoutJweAndOnboardingTest {
         assertTrue(refreshed.success());
         assertEquals(ProviderSellerStatus.APPROVED, refreshed.status());
         server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {401, 404, 429, 500, 503})
+    void sellerLookupHttpErrorIsNotAReviewResult(int status) {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsProperties props = new TossPayoutsProperties();
+        props.setSecretKey("test_sk_onboarding");
+        props.setSecurityKey(TEST_HEX_KEY);
+        TossPayoutsSellerOnboardingGateway gateway =
+                new TossPayoutsSellerOnboardingGateway(restTemplate, props, objectMapper);
+        server.expect(requestTo("https://api.tosspayments.com/v2/sellers/ts_live_101"))
+                .andRespond(withStatus(HttpStatus.valueOf(status))
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .body(jweCodec.encrypt(Map.of("code", "PROVIDER_ERROR", "message", "failed"), TEST_HEX_KEY)));
+
+        var result = gateway.getSellerStatus("ts_live_101");
+
+        assertFalse(result.success());
+        assertFalse(result.statusConfirmed());
+        assertEquals(ProviderSellerStatus.UNREGISTERED, result.status());
+        assertEquals("ts_live_101", result.providerSellerId());
+        assertEquals("PROVIDER_ERROR", result.errorCode());
     }
 }
