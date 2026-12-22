@@ -15,8 +15,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -94,6 +96,8 @@ public class SellerPayoutAccountService {
         account.setBusinessRegistrationNumber(businessRegNo);
         account.setContactEmail(trimToNull(request.getContactEmail()));
         account.setContactPhone(trimToNull(request.getContactPhone()));
+        // 이전 계좌로 등록한 셀러 ID가 남으면 새 계좌를 승인해도 정산금이 이전 계좌로 나간다.
+        account.setProviderSellerId(null);
         account.setProviderSellerStatus(ProviderSellerStatus.UNREGISTERED);
         account.setStatus(SellerPayoutAccountStatus.PENDING_REVIEW);
         account.setReviewNote(trimToNull(request.getNote()));
@@ -107,6 +111,7 @@ public class SellerPayoutAccountService {
         profile.setBusinessRegistrationNumber(businessRegNo);
         profile.setContactEmail(account.getContactEmail());
         profile.setContactPhone(account.getContactPhone());
+        profile.setProviderSellerId(null);
         profile.setProviderSellerStatus(ProviderSellerStatus.UNREGISTERED);
         sellerProfileRepository.save(profile);
 
@@ -122,17 +127,16 @@ public class SellerPayoutAccountService {
         if (account.getStatus() != SellerPayoutAccountStatus.PENDING_REVIEW) {
             throw new IllegalArgumentException("Seller payout account is not waiting for review: " + sellerId);
         }
+        boolean approved = Boolean.TRUE.equals(request.getApproved());
+        if (approved) {
+            registerWithOnboardingGatewayIfAvailable(account);
+        }
         account.setReviewedBy(defaultText(operatorId, "admin"));
         account.setReviewedAt(LocalDateTime.now());
         account.setReviewNote(defaultText(request.getNote(), Boolean.TRUE.equals(request.getApproved())
                 ? "Seller payout account verified."
                 : "Seller payout account rejected."));
-        boolean approved = Boolean.TRUE.equals(request.getApproved());
         account.setStatus(approved ? SellerPayoutAccountStatus.VERIFIED : SellerPayoutAccountStatus.REJECTED);
-
-        if (approved) {
-            registerWithOnboardingGatewayIfAvailable(account);
-        }
         return toResponse(payoutAccountRepository.save(account));
     }
 
@@ -157,9 +161,16 @@ public class SellerPayoutAccountService {
                 ? account.getProviderSellerId()
                 : seller.getProviderSellerId();
         if (providerSellerId == null || providerSellerId.isBlank()) {
+            if (account.getStatus() != SellerPayoutAccountStatus.VERIFIED) {
+                throw new IllegalArgumentException("운영자 검수가 끝난 정산 계좌만 지급대행에 등록할 수 있습니다.");
+            }
             result = registerWithOnboardingGatewayIfAvailable(account);
         } else {
             result = gateway.getSellerStatus(providerSellerId);
+            if (result == null || !result.statusConfirmed()) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                        "지급대행 셀러 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+            }
             applyOnboardingResult(seller, account, result);
             sellerProfileRepository.save(seller);
             payoutAccountRepository.save(account);
@@ -177,7 +188,8 @@ public class SellerPayoutAccountService {
         SellerProfile seller = sellerProfileRepository.findById(account.getSellerId()).orElse(null);
         String plainAccountNumber = decryptAccountNumber(account.getAccountNumberCiphertext());
         if (plainAccountNumber == null || plainAccountNumber.isBlank()) {
-            plainAccountNumber = "000000" + (account.getAccountLast4() != null ? account.getAccountLast4() : "0000");
+            throw new IllegalArgumentException(
+                    "저장된 계좌번호를 확인할 수 없습니다. 판매자가 계좌번호를 다시 입력해야 합니다.");
         }
         String refSellerId = buildRefSellerId(account.getSellerId());
         SellerOnboardingGateway.SellerOnboardingResult result = gateway.registerSeller(
@@ -195,7 +207,7 @@ public class SellerPayoutAccountService {
                         account.getAccountHolderName()
                 )
         );
-        if (result != null && (result.success() || result.status() == ProviderSellerStatus.REJECTED)) {
+        if (result != null && result.statusConfirmed()) {
             if (result.status() == ProviderSellerStatus.REJECTED) {
                 log.warn("Toss seller onboarding rejected: sellerId={}, code={}, message={}",
                         account.getSellerId(), result.errorCode(), result.errorMessage());
@@ -245,6 +257,10 @@ public class SellerPayoutAccountService {
                     : "tok_" + normalizeCode(request.getBankCode()) + "_" + shortId();
             String ciphertext = encryptAccountNumber(rawAccountNumber);
             return new ResolvedAccountMaterial(tokenRef, last4, ciphertext);
+        }
+        if (resolveOnboardingGateway() != null) {
+            throw new IllegalArgumentException(
+                    "지급대행에 등록하려면 계좌번호 전체를 입력해 주세요. 끝 4자리와 계좌 참조값만으로는 등록할 수 없습니다.");
         }
         String accountRef = trimToNull(request.getAccountRef());
         String last4 = trimToNull(request.getAccountLast4());

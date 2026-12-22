@@ -27,6 +27,7 @@ import com.example.payment.presentation.dto.request.ReviewSellerPayoutAccountReq
 import com.example.payment.presentation.dto.request.SubmitSellerPayoutAccountRequest;
 import com.example.payment.scheduler.AutoConfirmAndSettlementJob;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -37,10 +38,12 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -172,18 +175,10 @@ class RealSettlementFlowTest {
         assertNotEquals("110456789012", submitted.getAccountRef());
         assertEquals(SellerBusinessType.INDIVIDUAL_BUSINESS, submitted.getBusinessType());
 
-        SellerPayoutAccount persisted = SellerPayoutAccount.builder()
-                .payoutAccountId(submitted.getPayoutAccountId())
-                .sellerId("SELLER-KYC-1")
-                .accountRef(submitted.getAccountRef())
-                .bankCode("088")
-                .bankName("신한은행")
-                .accountHolderName("김판매")
-                .accountLast4("9012")
-                .businessType(SellerBusinessType.INDIVIDUAL_BUSINESS)
-                .businessRegistrationNumber("1234567890")
-                .status(SellerPayoutAccountStatus.PENDING_REVIEW)
-                .build();
+        ArgumentCaptor<SellerPayoutAccount> savedAccount = ArgumentCaptor.forClass(SellerPayoutAccount.class);
+        verify(accountRepo).save(savedAccount.capture());
+        SellerPayoutAccount persisted = savedAccount.getValue();
+        assertFalse(persisted.getAccountNumberCiphertext().contains("110456789012"));
         when(accountRepo.findBySellerId("SELLER-KYC-1")).thenReturn(Optional.of(persisted));
         when(onboardingGateway.registerSeller(any())).thenReturn(new SellerOnboardingGateway.SellerOnboardingResult(
                 true, "TOSS_PAYOUTS", "ts_999", "ESSELLERK1", ProviderSellerStatus.APPROVAL_REQUIRED, null, null));
@@ -197,6 +192,8 @@ class RealSettlementFlowTest {
         assertEquals("ts_999", reviewed.getProviderSellerId());
         assertEquals(ProviderSellerStatus.APPROVAL_REQUIRED, reviewed.getProviderSellerStatus());
         assertEquals("ts_999", profile.getProviderSellerId());
+        verify(onboardingGateway).registerSeller(argThat(request ->
+                "110456789012".equals(request.accountNumber())));
     }
 
     @Test

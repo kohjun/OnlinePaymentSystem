@@ -35,5 +35,9 @@ public interface SellerOnboardingGateway {
             String errorCode,
             String errorMessage
     ) {
+        /** 제공자가 실제로 답한 상태인지. 통신 실패나 조회 오류는 심사 결과가 아니다. */
+        public boolean statusConfirmed() {
+            return success || status == ProviderSellerStatus.REJECTED;
+        }
     }
 }

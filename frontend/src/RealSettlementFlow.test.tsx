@@ -179,4 +179,30 @@ describe('Real payment method, virtual account recovery, and structured settleme
     expect(screen.getByRole('button', { name: '입금완료 시뮬' })).toBeInTheDocument();
     expect((await axe(container)).violations).toEqual([]);
   });
+
+  it('opens the account form when a verified account cannot be registered without its number', async () => {
+    mockApi.sellerPayoutAccount.mockResolvedValue({
+      payoutAccountId: 'PA-1',
+      sellerId: 'SELLER-1',
+      accountRef: 'tok_088_1',
+      bankCode: '088',
+      bankName: '신한은행',
+      accountHolderName: '김판매',
+      accountLast4: '9012',
+      businessType: 'INDIVIDUAL',
+      providerSellerStatus: 'UNREGISTERED',
+      status: 'VERIFIED',
+    });
+    mockApi.sellerPayouts.mockResolvedValue([]);
+    mockApi.sellerStatements.mockResolvedValue([]);
+    mockApi.sandboxStatus.mockResolvedValue({ enabled: false });
+    mockApi.syncSellerPayoutAccount.mockRejectedValue(new Error('저장된 계좌번호를 확인할 수 없습니다. 판매자가 계좌번호를 다시 입력해야 합니다.'));
+    const notify = vi.fn();
+
+    render(<SellerSettlements sellerId="SELLER-1" notify={notify} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'KYC 동기화' }));
+
+    expect(await screen.findByLabelText('계좌번호')).toHaveValue('');
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('계좌번호를 다시 입력'), 'error');
+  });
 });

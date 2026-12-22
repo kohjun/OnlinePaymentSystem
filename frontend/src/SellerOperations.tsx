@@ -246,7 +246,11 @@ export function SellerSettlements({ sellerId, notify }: { sellerId: string; noti
       const updated = await api.syncSellerPayoutAccount();
       setAccount(updated);
       notify('Toss 지급대행 셀러 KYC 상태를 동기화했습니다.', 'info');
-    } catch (error) { notify((error as Error).message, 'error'); }
+    } catch (error) {
+      notify((error as Error).message, 'error');
+      // 아직 등록되지 않은 계좌는 계좌번호를 다시 입력해야 하므로 입력 화면을 바로 연다.
+      if (!account?.providerSellerId) openAccountForm();
+    }
     finally { setBusy(false); }
   }
 

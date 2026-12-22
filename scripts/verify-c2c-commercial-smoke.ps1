@@ -153,7 +153,7 @@ $payoutAccount = Invoke-Step "Submit payout account token" {
         bankCode = "088"
         bankName = "Every Bank"
         accountHolderName = "EverySale Seller"
-        accountLast4 = "1049"
+        accountNumber = "110000001049"
         note = "Tokenized smoke payout account"
     }
 }

@@ -1,5 +1,6 @@
 package com.example.payment.application.service;
 
+import com.example.payment.domain.model.marketplace.ProviderSellerStatus;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccount;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccountStatus;
 import com.example.payment.domain.model.marketplace.SellerProfile;
@@ -7,18 +8,30 @@ import com.example.payment.domain.model.marketplace.SellerStatus;
 import com.example.payment.domain.model.marketplace.SellerVerificationStatus;
 import com.example.payment.domain.repository.SellerPayoutAccountRepository;
 import com.example.payment.domain.repository.SellerProfileRepository;
+import com.example.payment.infrastructure.gateway.TossPayoutsProperties;
 import com.example.payment.presentation.dto.request.ReviewSellerPayoutAccountRequest;
 import com.example.payment.presentation.dto.request.SubmitSellerPayoutAccountRequest;
 import com.example.payment.presentation.dto.response.SellerPayoutAccountResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SellerPayoutAccountServiceTest {
@@ -77,6 +90,135 @@ class SellerPayoutAccountServiceTest {
         request.setApproved(false);
 
         assertThrows(IllegalArgumentException.class, () -> service.review("SELLER-1", "ops-1", request));
+    }
+
+    @Test
+    void submissionWithOnboardingGatewayRequiresTheFullAccountNumber() {
+        connectOnboardingGateway();
+        when(sellerProfileRepository.findByOwnerUserId("USER-1")).thenReturn(Optional.of(seller()));
+        SubmitSellerPayoutAccountRequest request = submission(null);
+        request.setAccountRef("vault://accounts/seller-1");
+        request.setAccountLast4("1234");
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> service.submitForOwner("USER-1", "CUST-1", request));
+
+        assertTrue(failure.getMessage().contains("계좌번호 전체를 입력해 주세요"), failure.getMessage());
+        verify(payoutAccountRepository, never()).save(any());
+        verify(sellerProfileRepository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"})
+    void approvalIsRefusedInsteadOfRegisteringAnInventedAccountNumber(String ciphertext) {
+        SellerOnboardingGateway gateway = connectOnboardingGateway();
+        SellerPayoutAccount account = account(SellerPayoutAccountStatus.PENDING_REVIEW);
+        account.setAccountNumberCiphertext(ciphertext);
+        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        ReviewSellerPayoutAccountRequest request = new ReviewSellerPayoutAccountRequest();
+        request.setApproved(true);
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> service.review("SELLER-1", "ops-1", request));
+
+        assertTrue(failure.getMessage().contains("계좌번호를 다시 입력해야 합니다"), failure.getMessage());
+        assertEquals(SellerPayoutAccountStatus.PENDING_REVIEW, account.getStatus());
+        verify(gateway, never()).registerSeller(any());
+        verify(payoutAccountRepository, never()).save(any());
+    }
+
+    @Test
+    void syncRefusesToRegisterAVerifiedAccountWithoutItsNumber() {
+        SellerOnboardingGateway gateway = connectOnboardingGateway();
+        when(payoutAccountRepository.findBySellerId("SELLER-1"))
+                .thenReturn(Optional.of(account(SellerPayoutAccountStatus.VERIFIED)));
+        when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller()));
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> service.syncOnboardingStatus("SELLER-1"));
+
+        assertTrue(failure.getMessage().contains("계좌번호를 다시 입력해야 합니다"), failure.getMessage());
+        verify(gateway, never()).registerSeller(any());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = SellerPayoutAccountStatus.class, names = "VERIFIED", mode = EnumSource.Mode.EXCLUDE)
+    void syncDoesNotRegisterAnAccountTheOperatorHasNotVerified(SellerPayoutAccountStatus status) {
+        SellerOnboardingGateway gateway = connectOnboardingGateway();
+        SellerPayoutAccount account = submitted("110-456-789012");
+        account.setStatus(status);
+        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller()));
+
+        assertThrows(IllegalArgumentException.class, () -> service.syncOnboardingStatus("SELLER-1"));
+
+        verify(gateway, never()).registerSeller(any());
+    }
+
+    @Test
+    void failedStatusLookupDoesNotReplaceTheSellerStatus() {
+        SellerOnboardingGateway gateway = connectOnboardingGateway();
+        SellerPayoutAccount account = account(SellerPayoutAccountStatus.VERIFIED);
+        account.setProviderSellerId("ts_1");
+        account.setProviderSellerStatus(ProviderSellerStatus.APPROVED);
+        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller()));
+        when(gateway.getSellerStatus("ts_1")).thenReturn(new SellerOnboardingGateway.SellerOnboardingResult(
+                false, "TOSS_PAYOUTS", "ts_1", null, ProviderSellerStatus.UNREGISTERED, "HTTP_503", "unavailable"));
+
+        assertThrows(ResponseStatusException.class, () -> service.syncOnboardingStatus("SELLER-1"));
+
+        assertEquals(ProviderSellerStatus.APPROVED, account.getProviderSellerStatus());
+        verify(payoutAccountRepository, never()).save(any());
+    }
+
+    @Test
+    void resubmittedAccountDropsTheProviderSellerOfThePreviousBankAccount() {
+        connectOnboardingGateway();
+        SellerPayoutAccount account = account(SellerPayoutAccountStatus.VERIFIED);
+        account.setProviderSellerId("ts_old");
+        SellerProfile seller = seller();
+        seller.setProviderSellerId("ts_old");
+        when(sellerProfileRepository.findByOwnerUserId("USER-1")).thenReturn(Optional.of(seller));
+        when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller));
+        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        when(payoutAccountRepository.save(any(SellerPayoutAccount.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        SellerPayoutAccountResponse response = service.submitForOwner("USER-1", "CUST-1", submission("110-456-789012"));
+
+        assertNull(response.getProviderSellerId());
+        assertNull(account.getProviderSellerId());
+        assertNull(seller.getProviderSellerId());
+        assertEquals(SellerPayoutAccountStatus.PENDING_REVIEW, response.getStatus());
+    }
+
+    @SuppressWarnings("unchecked")
+    private SellerOnboardingGateway connectOnboardingGateway() {
+        SellerOnboardingGateway gateway = mock(SellerOnboardingGateway.class);
+        ObjectProvider<SellerOnboardingGateway> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(gateway);
+        service.setOnboardingDependencies(provider, new TossPayoutsProperties());
+        return gateway;
+    }
+
+    private SellerPayoutAccount submitted(String accountNumber) {
+        when(sellerProfileRepository.findByOwnerUserId("USER-1")).thenReturn(Optional.of(seller()));
+        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.empty());
+        when(payoutAccountRepository.save(any(SellerPayoutAccount.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        service.submitForOwner("USER-1", "CUST-1", submission(accountNumber));
+        ArgumentCaptor<SellerPayoutAccount> saved = ArgumentCaptor.forClass(SellerPayoutAccount.class);
+        verify(payoutAccountRepository).save(saved.capture());
+        return saved.getValue();
+    }
+
+    private SubmitSellerPayoutAccountRequest submission(String accountNumber) {
+        SubmitSellerPayoutAccountRequest request = new SubmitSellerPayoutAccountRequest();
+        request.setBankCode("088");
+        request.setBankName("신한은행");
+        request.setAccountHolderName("김판매");
+        request.setAccountNumber(accountNumber);
+        return request;
     }
 
     private SellerProfile seller() {
