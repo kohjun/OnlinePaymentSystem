@@ -45,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -148,10 +149,56 @@ class TossPaymentIntentServiceTest {
                 any(),
                 eq("DIRECT_INTENT"),
                 eq("TOSS_INTENT"),
-                eq(saved.getIntentId())
+                eq(saved.getIntentId()),
+                isNull()
         );
         verify(inventoryHoldService).claim(
                 saved.getInventoryReservationId(), saved.getIntentId(), "PROD-DROP", "CUST-1", 1);
+    }
+
+    @Test
+    void ticketIntentBindsSeatToDurableInventoryHold() {
+        stubDirectDrop();
+        when(repository.findByIdempotencyKey("IDEMP-1")).thenReturn(Optional.empty());
+        when(repository.save(any(TossPaymentIntent.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        MarketplaceCheckoutRequest request = marketplaceRequest(new BigDecimal("150000"));
+        request.setSeatId("EVT-DROP-SEAT-0001");
+
+        service.createMarketplaceIntent("EVT-DROP", MarketplaceCheckoutType.DIRECT, actor(), request);
+
+        verify(inventoryHoldService).hold(any(), eq("PROD-DROP"), eq("CUST-1"), eq(1), any(),
+                eq("DIRECT_INTENT"), eq("TOSS_INTENT"), any(), eq("EVT-DROP-SEAT-0001"));
+    }
+
+    @Test
+    void blankSeatIsNotBoundToTheHold() {
+        stubDirectDrop();
+        when(repository.findByIdempotencyKey("IDEMP-1")).thenReturn(Optional.empty());
+        when(repository.save(any(TossPaymentIntent.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        MarketplaceCheckoutRequest request = marketplaceRequest(new BigDecimal("150000"));
+        request.setSeatId("");
+
+        service.createMarketplaceIntent("EVT-DROP", MarketplaceCheckoutType.DIRECT, actor(), request);
+
+        // 빈 문자열이 저장되면 좌석이 없는 상품끼리 활성 좌석 유일 인덱스에서 충돌한다.
+        verify(inventoryHoldService).hold(any(), any(), any(), eq(1), any(), any(), any(), any(), isNull());
+    }
+
+    @Test
+    void seatTakenByAnotherCheckoutIsRejectedBeforeSavingTheIntent() {
+        stubDirectDrop();
+        when(repository.findByIdempotencyKey("IDEMP-1")).thenReturn(Optional.empty());
+        when(inventoryHoldService.hold(any(), any(), any(), eq(1), any(), any(), any(), any(), any()))
+                .thenThrow(new InventoryHoldService.SeatAlreadyReservedException("EVT-DROP-SEAT-0001", null));
+        MarketplaceCheckoutRequest request = marketplaceRequest(new BigDecimal("150000"));
+        request.setSeatId("EVT-DROP-SEAT-0001");
+
+        MarketplaceCheckoutException error = assertThrows(MarketplaceCheckoutException.class,
+                () -> service.createMarketplaceIntent("EVT-DROP", MarketplaceCheckoutType.DIRECT, actor(), request));
+
+        assertEquals(HttpStatus.CONFLICT, error.getStatus());
+        assertEquals("SEAT_ALREADY_RESERVED", error.getCode());
+        verify(repository, never()).save(any());
     }
 
     @Test
@@ -441,7 +488,7 @@ class TossPaymentIntentServiceTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatus());
         assertEquals("INVALID_REDIRECT_URL", rejected.getCode());
-        verify(inventoryHoldService, never()).hold(any(), any(), any(), any(Integer.class), any(), any(), any(), any());
+        verify(inventoryHoldService, never()).hold(any(), any(), any(), any(Integer.class), any(), any(), any(), any(), any());
         verify(repository, never()).save(any(TossPaymentIntent.class));
     }
 

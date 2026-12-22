@@ -9,4 +9,6 @@ import java.util.List;
 public interface InventorySyncIssueRepository extends JpaRepository<InventorySyncIssue, String> {
 
     List<InventorySyncIssue> findByStatusOrderByCreatedAtAsc(String status, Pageable pageable);
+
+    long countByStatus(String status);
 }

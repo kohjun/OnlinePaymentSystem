@@ -125,18 +125,19 @@ stateDiagram-v2
 
 | 영역 | 현재 | 필요한 작업 |
 | --- | --- | --- |
-| 재고 선점 | `InventoryHoldService.hold`는 상품과 수량만 받고, `origin`은 DB CHECK로 제한됨 | `BOOKING` origin을 허용하는 마이그레이션 |
+| 재고 선점 | `InventoryHoldService.hold`는 상품, 수량, 좌석 하나만 받고, `origin`은 DB CHECK로 제한됨 | `BOOKING` origin을 허용하는 마이그레이션 |
 | 결제 의도 | `TossPaymentIntentService`가 마켓 전체에 의존하고 기한이 10분으로 고정됨 | 예약용 생성 경로를 분리. 추첨·경매 당첨처럼 기존 선점을 `claim`하고, 기한은 예약의 `expiresAt`을 따름 |
 | 만료 | 결제 의도가 없는 선점은 `InventoryReconciliationJob`이 켜져 있을 때만 60초 간격으로 정리됨 | `HELD` 전용 만료 작업 |
-| 지정 좌석 | 좌석 선점이 Redis에만 있고, 결제 경로에서 DB에 좌석 번호가 남지 않음 | `booking_units`를 선점과 같은 트랜잭션에 쓰고, 활성 상태의 (시간, 좌석)에 유일 제약 |
+| 지정 좌석 | `inventory_reservations`의 좌석 한 칸으로만 막아, 선점 한 건에 좌석 하나만 묶을 수 있음 | `booking_units`를 선점과 같은 트랜잭션에 쓰고, 활성 상태의 (시간, 좌석)에 유일 제약 |
 | 취소 | `OrderCancellationService`와 재고 복원이 `MarketplaceOrder`에 의존 | `RefundCoordinator`를 재사용하는 예약 취소 서비스와 재고 복원 경로 |
 | 멱등성 | `toss_payment_intents.idempotency_key`가 전역으로 유일 | API용 테이블은 `payment_idempotencies`처럼 고객사까지 포함. 내부 의도 키는 `bookingId`로 만듦 |
 | 고객사 구분 | `payment_idempotencies`에만 `tenant_id`가 있음 | 새 테이블은 처음부터 `tenant_id`를 넣고 유일 제약에도 포함 |
 | 인증 | 역할(CUSTOMER, SELLER, ADMIN)만 있고 API 키가 없음 | `/api/v1/**`와 `/mcp`용 필터 체인을 따로 둠 |
 | 오류 형식 | `ApiExceptionHandler`와 `TossPaymentController`의 형식이 다름 | v1은 `ApiExceptionHandler`의 문제 응답 형식만 사용 |
 
-지정 좌석 행의 문제는 현재 마켓에서도 발생한다. `EVT-CONCERT-VIP`에서 결제가 끝난 좌석이 다시 `AVAILABLE`로 표시되고 다른 고객에게
-또 팔리는 것을 PostgreSQL과 Redis로 재현했다. v1과 별개로 고쳐야 한다.
+현재 마켓에서는 결제가 끝난 좌석이 다시 팔리는 문제가 있었고, 선점에 좌석 번호를 저장하도록 고쳤다(V52,
+[결제 복구 ADR](../../adr/payment-recovery.md)). 발급이 끝난 티켓을 분쟁으로 환불하면 좌석이 자동으로 풀리지 않는 규칙은 그대로다.
+v1에서 환불된 좌석을 다시 팔려면 이 규칙을 따로 정해야 한다.
 
 ## 구현 순서
 
@@ -164,4 +165,3 @@ stateDiagram-v2
 
 - 고객사의 PG 계약과 키로 결제하고 돈이 우리를 거치지 않는 구조가 전자금융거래법상 등록 대상이 아닌지는 법률 확인이 필요하다.
 - 좌석·시간 예약의 수요는 아직 사업자에게 확인하지 않았다.
-- 좌석 중복 판매는 Temporal 이미지를 받지 못해, 워크플로 대신 Saga 단계를 같은 순서로 직접 호출하고 가짜 결제사로 재현했다.

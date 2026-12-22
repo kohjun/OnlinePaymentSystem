@@ -147,7 +147,11 @@ public class TicketingService {
         if (!standbyQueueService.hasActiveLease(customerId)) {
             throw new MarketplaceCheckoutException(HttpStatus.CONFLICT, "ACTIVE_QUEUE_LEASE_REQUIRED");
         }
-        if (reservationRepository.findFirstBySeatIdAndStatusIn(seatId, ACTIVE_RESERVATION_STATUSES).isPresent()) {
+        // 본인의 결제 대기 좌석은 다시 눌러도 계속 본인의 선점이다.
+        if (reservationRepository.findFirstBySeatIdAndStatusIn(seatId, ACTIVE_RESERVATION_STATUSES)
+                .filter(reservation -> !"RESERVED".equals(reservation.getStatus())
+                        || !customerId.equals(reservation.getCustomerId()))
+                .isPresent()) {
             throw new MarketplaceCheckoutException(HttpStatus.CONFLICT, "SEAT_ALREADY_RESERVED");
         }
 

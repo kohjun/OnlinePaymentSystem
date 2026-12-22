@@ -19,11 +19,13 @@ public class PaymentRecoveryMetrics {
     private final AtomicLong count = new AtomicLong();
     private final AtomicLong oldest = new AtomicLong();
     private final AtomicLong syncDelay = new AtomicLong();
+    private final AtomicLong syncFailed = new AtomicLong();
     public PaymentRecoveryMetrics(PaymentRecordRepository payments, InventorySyncIssueRepository inventory, MeterRegistry registry) {
         this.payments = payments; this.inventory = inventory;
         registry.gauge("everysale.payment.recovery.pending", count);
         registry.gauge("everysale.payment.recovery.oldest.seconds", oldest);
         registry.gauge("everysale.inventory.sync.oldest.seconds", syncDelay);
+        registry.gauge("everysale.inventory.sync.failed", syncFailed);
     }
     @Scheduled(fixedDelayString = "${payment.recovery.metrics-delay-ms:60000}")
     public void refresh() {
@@ -37,6 +39,9 @@ public class PaymentRecoveryMetrics {
         count.set(total); oldest.set(maxAge);
         var issues = inventory.findByStatusOrderByCreatedAtAsc("PENDING", PageRequest.of(0, 1));
         syncDelay.set(issues.isEmpty() ? 0 : Math.max(0, Duration.between(issues.get(0).getCreatedAt(), LocalDateTime.now()).getSeconds()));
+        // FAILED는 자동 재시도 대상이 아니라서 여기서 알리지 않으면 아무도 보지 못한다.
+        long failed = inventory.countByStatus("FAILED");
+        if (failed > syncFailed.getAndSet(failed)) log.warn("Inventory sync issues need operator review: failed={}", failed);
         if (maxAge >= 1800) log.warn("Payment recovery needs operator review: count={}, oldestSeconds={}", total, maxAge);
     }
 }

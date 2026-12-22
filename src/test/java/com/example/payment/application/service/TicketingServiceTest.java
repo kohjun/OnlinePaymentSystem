@@ -156,6 +156,26 @@ class TicketingServiceTest {
     }
 
     @Test
+    void onlyTheOwnerOfAPendingCheckoutMayHoldItsSeatAgain() {
+        String seatId = "EVT-TICKET-SEAT-0001";
+        InventoryReservationRecord pending = InventoryReservationRecord.builder()
+                .reservationId("RES-1").productId("PROD-TICKET").customerId("CUST-1")
+                .seatId(seatId).quantity(1).status("RESERVED").build();
+        when(queueService.hasActiveLease(any())).thenReturn(true);
+        when(reservationRepository.findFirstBySeatIdAndStatusIn(eq(seatId), any())).thenReturn(Optional.of(pending));
+        when(redisTemplate.execute(any(DefaultRedisScript.class), anyList(), any(), eq(seatId), eq(600000L)))
+                .thenReturn(1L);
+
+        assertEquals("HELD", service.hold("EVT-TICKET", seatId, "CUST-1").getStatus());
+        assertEquals("SEAT_ALREADY_RESERVED", assertThrows(MarketplaceCheckoutException.class,
+                () -> service.hold("EVT-TICKET", seatId, "CUST-2")).getCode());
+
+        pending.setStatus("CONFIRMED");
+        assertEquals("SEAT_ALREADY_RESERVED", assertThrows(MarketplaceCheckoutException.class,
+                () -> service.hold("EVT-TICKET", seatId, "CUST-1")).getCode());
+    }
+
+    @Test
     void seatMapUsesConfirmedReservationAsSoldSourceOfTruth() {
         String seatId = "EVT-TICKET-SEAT-0001";
         InventoryReservationRecord sold = InventoryReservationRecord.builder()

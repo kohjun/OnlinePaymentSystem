@@ -51,7 +51,7 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
     @Override
     @Transactional
     public ReservationWorkflowStepResult reserveInventory(ReservationWorkflowCommand command) {
-        InventoryReservationRecord existing = reservationRepository.findById(command.getReservationId()).orElse(null);
+        InventoryReservationRecord existing = reservationRepository.findByIdForUpdate(command.getReservationId()).orElse(null);
         if (existing != null && ("RESERVED".equals(existing.getStatus()) || "CONFIRMED".equals(existing.getStatus()))) {
             if (!command.getProductId().equals(existing.getProductId())
                     || !command.getCustomerId().equals(existing.getCustomerId())
@@ -63,6 +63,7 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
                     && (command.getTossIntentId() == null || !command.getTossIntentId().equals(existing.getClaimedIntentId()))) {
                 return ReservationWorkflowStepResult.failure("INVENTORY_HOLD_EXPIRED");
             }
+            claimSeat(existing, command);
             return ReservationWorkflowStepResult.builder()
                     .success(true)
                     .reservationId(existing.getReservationId())
@@ -221,6 +222,7 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
         if ("CONFIRMED".equals(reservation.getStatus())) {
             return ReservationWorkflowStepResult.success("reservation already confirmed");
         }
+        claimSeat(reservation, command);
 
         boolean confirmed = resourceReservationService.confirmResource(
                 inventoryKey(command),
@@ -251,6 +253,18 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
         outboxEventService.record("RESERVATION", command.getReservationId(), "RESERVATION_CONFIRMED",
                 "reservation-events", command.getProductId(), payload(command, "RESERVATION_CONFIRMED"));
         return ReservationWorkflowStepResult.success("inventory confirmed");
+    }
+
+    /**
+     * 좌석 없이 저장된 이전 티켓 선점에 좌석을 묶는다. 이미 팔린 좌석이면 유일 인덱스가 거절하고,
+     * 워크플로는 결제 전이면 선점을 취소하고 결제 뒤면 환불한다. 낙찰자 결제의 좌석 값은 검증된 적이 없어 쓰지 않는다.
+     */
+    private void claimSeat(InventoryReservationRecord reservation, ReservationWorkflowCommand command) {
+        if (!"DIRECT_INTENT".equals(reservation.getOrigin()) || reservation.getActiveSeatId() != null
+                || command.getSeatId() == null || command.getSeatId().isBlank()) return;
+        reservation.setSeatId(command.getSeatId());
+        reservation.setActiveSeatId(command.getSeatId());
+        reservationRepository.saveAndFlush(reservation);
     }
 
     @Override

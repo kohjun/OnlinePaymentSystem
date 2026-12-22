@@ -38,7 +38,8 @@ export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
           const latest = await api.ticketSeats(event.saleEventId);
           if (disposed) return;
           setSeatMap(latest);
-          const owned = latest.seats.find(seat => seat.status === 'HELD' && seat.ownedByCurrentUser);
+          // 만료 시각이 없는 내 좌석은 이미 결제 확인 중이다. 이 좌석을 고르면 다른 좌석도 살 수 없게 된다.
+          const owned = latest.seats.find(seat => seat.status === 'HELD' && seat.ownedByCurrentUser && seat.holdExpiresAt);
           setSelectedSeatId(owned?.seatId);
         }
         errorReported = false;
@@ -111,8 +112,8 @@ export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
         return <button key={seat.seatId} type="button" role="gridcell"
           className={`seat seat--${seat.status.toLowerCase()}${selected ? ' seat--selected' : ''}`}
           disabled={disabled || seatBusy || checkoutBusy}
-          aria-label={`${seat.label}, ${seatStatusLabel(seat.status, selected)}`}
-          title={`${seat.label} · ${seatStatusLabel(seat.status, selected)}`}
+          aria-label={`${seat.label}, ${seatStatusLabel(seat.status, selected, seat.ownedByCurrentUser)}`}
+          title={`${seat.label} · ${seatStatusLabel(seat.status, selected, seat.ownedByCurrentUser)}`}
           onClick={() => void selectSeat(seat.seatId)}>{seat.rowLabel}{seat.seatNumber}</button>;
       })}
     </div>
@@ -133,10 +134,10 @@ export function TicketPanel({ event, checkoutBusy, checkout, notify }: Props) {
   </div>;
 }
 
-function seatStatusLabel(status: string, selected: boolean) {
+function seatStatusLabel(status: string, selected: boolean, owned: boolean) {
   if (selected) return '내가 선점한 좌석';
   if (status === 'AVAILABLE') return '선택 가능';
-  if (status === 'HELD') return '다른 고객이 선점 중';
+  if (status === 'HELD') return owned ? '내 결제 확인 중' : '다른 고객이 선점 중';
   return '예매 완료';
 }
 

@@ -227,8 +227,11 @@ public class TossPaymentIntentService {
                         intentExpiresAt,
                         "DIRECT_INTENT",
                         "TOSS_INTENT",
-                        intentId
+                        intentId,
+                        hasText(request.getSeatId()) ? request.getSeatId() : null
                 );
+            } catch (InventoryHoldService.SeatAlreadyReservedException taken) {
+                throw new MarketplaceCheckoutException(HttpStatus.CONFLICT, "SEAT_ALREADY_RESERVED", "이미 다른 결제에 묶인 좌석입니다.");
             } catch (InventoryHoldService.InsufficientInventoryException unavailable) {
                 throw new MarketplaceCheckoutException(HttpStatus.CONFLICT, "SOLD_OUT", "판매 가능한 재고가 없습니다.");
             }

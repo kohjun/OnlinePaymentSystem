@@ -7,6 +7,7 @@ import com.example.payment.domain.repository.InventoryReservationRecordRepositor
 import com.example.payment.infrastructure.util.ResourceReservationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -14,11 +15,14 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class InventoryHoldService {
+
+    private static final String ACTIVE_SEAT_INDEX = "ux_inventory_reservations_active_seat";
 
     private final ResourceReservationService resourceReservationService;
     private final InventoryRepository inventoryRepository;
@@ -32,9 +36,23 @@ public class InventoryHoldService {
     public InventoryReservationRecord hold(String reservationId, String productId, String customerId,
                                            int quantity, LocalDateTime expiresAt, String origin,
                                            String sourceType, String sourceId) {
+        return hold(reservationId, productId, customerId, quantity, expiresAt, origin, sourceType, sourceId, null);
+    }
+
+    /**
+     * 지정 좌석은 재고 수량과 같은 행에 묶는다. Redis 좌석 선점은 결제가 끝나면 사라지므로,
+     * 판매된 좌석을 막는 것은 이 행과 활성 좌석 유일 인덱스다.
+     */
+    @Transactional
+    public InventoryReservationRecord hold(String reservationId, String productId, String customerId,
+                                           int quantity, LocalDateTime expiresAt, String origin,
+                                           String sourceType, String sourceId, String seatId) {
         InventoryReservationRecord existing = reservationRepository.findByIdForUpdate(reservationId).orElse(null);
         if (existing != null) {
             validateExisting(existing, productId, customerId, quantity);
+            if (!Objects.equals(seatId, existing.getSeatId())) {
+                throw new IllegalStateException("INVENTORY_HOLD_CONFLICT: " + reservationId);
+            }
             if ("RESERVED".equals(existing.getStatus()) || "CONFIRMED".equals(existing.getStatus())) {
                 return existing;
             }
@@ -72,10 +90,15 @@ public class InventoryHoldService {
                     .origin(origin)
                     .sourceType(sourceType)
                     .sourceId(sourceId)
+                    .seatId(seatId)
                     .expiresAt(expiresAt)
                     .createdAt(LocalDateTime.now())
                     .build());
         } catch (RuntimeException failure) {
+            if (isActiveSeatConflict(failure)) {
+                // 재고 불일치가 아니라 정상적인 경합이다. Redis 수량은 롤백 콜백이 되돌린다.
+                throw new SeatAlreadyReservedException(seatId, failure);
+            }
             inventorySyncIssueService.record(reservationId, productId, quantity,
                     "HOLD_DB_APPLY_REQUIRED", failure);
             throw failure;
@@ -222,6 +245,11 @@ public class InventoryHoldService {
         }
     }
 
+    private boolean isActiveSeatConflict(RuntimeException failure) {
+        return failure.getCause() instanceof ConstraintViolationException violation
+                && ACTIVE_SEAT_INDEX.equalsIgnoreCase(violation.getConstraintName());
+    }
+
     private void releaseRedisOnRollback(String reservationId, String productId, int quantity) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             return;
@@ -246,6 +274,12 @@ public class InventoryHoldService {
 
     private String inventoryKey(String productId) {
         return "inventory:" + productId;
+    }
+
+    public static class SeatAlreadyReservedException extends RuntimeException {
+        public SeatAlreadyReservedException(String seatId, Throwable cause) {
+            super("SEAT_ALREADY_RESERVED: seatId=" + seatId, cause);
+        }
     }
 
     public static class InsufficientInventoryException extends RuntimeException {

@@ -40,6 +40,26 @@ class CompleteReservationWorkflowTest {
     }
 
     @Test
+    void process_rejectedSeatClaimCancelsWithoutCharging() {
+        AtomicInteger authorizations = new AtomicInteger();
+        ConfigurableActivities activities = new ConfigurableActivities(FailStep.NONE) {
+            @Override public ReservationWorkflowStepResult reserveInventory(ReservationWorkflowCommand command) {
+                throw new org.springframework.dao.DataIntegrityViolationException("seat already sold");
+            }
+            @Override public ReservationWorkflowStepResult processPayment(ReservationWorkflowCommand command) {
+                authorizations.incrementAndGet();
+                return super.processPayment(command);
+            }
+        };
+
+        assertEquals("FAILED", runWorkflow(activities).getStatus());
+        assertEquals(0, authorizations.get());
+        assertEquals(0, activities.refundPaymentCalls.get());
+        assertEquals(1, activities.cancelOrderCalls.get());
+        assertEquals(1, activities.cancelReservationCalls.get());
+    }
+
+    @Test
     void process_inventoryConfirmationFailureRefundsAndCancels() {
         ConfigurableActivities activities = new ConfigurableActivities(FailStep.CONFIRM_INVENTORY);
 
@@ -299,6 +319,7 @@ class CompleteReservationWorkflowTest {
     }
 
     enum FailStep {
+        NONE,
         PAYMENT,
         CONFIRM_INVENTORY
     }
