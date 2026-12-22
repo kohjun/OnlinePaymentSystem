@@ -5,13 +5,17 @@ import com.example.payment.domain.model.marketplace.SellerPayout;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccount;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccountStatus;
 import com.example.payment.domain.model.marketplace.SellerPayoutTransfer;
+import com.example.payment.domain.model.marketplace.SellerProfile;
 import com.example.payment.domain.repository.SellerPayoutAccountRepository;
 import com.example.payment.domain.repository.SellerPayoutRepository;
 import com.example.payment.domain.repository.SellerPayoutTransferRepository;
+import com.example.payment.domain.repository.SellerProfileRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.data.domain.Pageable;
 
 import java.math.BigDecimal;
@@ -21,6 +25,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -231,6 +236,36 @@ class SellerPayoutTransferCoordinatorTest {
                 () -> coordinator.transfer(payout()));
 
         assertEquals("Payout transfer did not succeed: UNKNOWN", error.getMessage());
+    }
+
+    @Test
+    @DisplayName("계좌의 셀러 ID가 비워졌으면 프로필에 남은 이전 셀러로 송금하지 않는다")
+    void clearedAccountSellerIsNotReplacedByTheProfileSeller() {
+        stubVerifiedAccount();
+        when(transferRepository.findByPayoutIdAndIdempotencyKey("PAYOUT-1", "seller-payout:PAYOUT-1"))
+                .thenReturn(Optional.empty());
+        when(gateway.transfer(any())).thenReturn(receipt("BANK-TX-1"));
+        SellerProfileRepository profiles = mock(SellerProfileRepository.class);
+        when(profiles.findById("SELLER-1")).thenReturn(Optional.of(
+                SellerProfile.builder().sellerId("SELLER-1").providerSellerId("ts_old").build()));
+
+        // 선택 의존성까지 운영과 같게 주입되도록 스프링으로 조립한다.
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(SellerPayoutTransferRepository.class, () -> transferRepository);
+            context.registerBean(SellerPayoutAccountRepository.class, () -> accountRepository);
+            context.registerBean(SellerPayoutRepository.class, () -> payoutRepository);
+            context.registerBean(SellerPayoutTransferGateway.class, () -> gateway);
+            context.registerBean(SellerProfileRepository.class, () -> profiles);
+            context.registerBean(PayoutTransferClaimWriter.class, () -> writer);
+            context.register(SellerPayoutTransferCoordinator.class);
+            context.refresh();
+            context.getBean(SellerPayoutTransferCoordinator.class).transfer(payout());
+        }
+
+        ArgumentCaptor<SellerPayoutTransferGateway.TransferRequest> sent =
+                ArgumentCaptor.forClass(SellerPayoutTransferGateway.TransferRequest.class);
+        verify(gateway).transfer(sent.capture());
+        assertNull(sent.getValue().providerSellerId());
     }
 
     @Test

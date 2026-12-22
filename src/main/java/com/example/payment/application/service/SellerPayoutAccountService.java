@@ -57,19 +57,20 @@ public class SellerPayoutAccountService {
 
     @Transactional(readOnly = true)
     public Optional<SellerPayoutAccountResponse> getForOwner(String ownerUserId, String ownerCustomerId) {
-        SellerProfile seller = requireSellerForOwner(ownerUserId, ownerCustomerId);
-        return payoutAccountRepository.findBySellerId(seller.getSellerId()).map(this::toResponse);
+        String sellerId = requireSellerIdForOwner(ownerUserId, ownerCustomerId);
+        return payoutAccountRepository.findBySellerId(sellerId).map(this::toResponse);
     }
 
     @Transactional
     public SellerPayoutAccountResponse submitForOwner(String ownerUserId,
                                                       String ownerCustomerId,
                                                       SubmitSellerPayoutAccountRequest request) {
-        SellerProfile seller = requireSellerForOwner(ownerUserId, ownerCustomerId);
-        SellerPayoutAccount account = payoutAccountRepository.findBySellerId(seller.getSellerId())
+        String sellerId = requireSellerIdForOwner(ownerUserId, ownerCustomerId);
+        // 승인·동기화가 지급대행 응답을 기다리는 동안 제출이 끼어들면 이전 셀러 ID가 되살아난다. 셋 다 계좌를 먼저 잠근다.
+        SellerPayoutAccount account = payoutAccountRepository.findBySellerIdForUpdate(sellerId)
                 .orElseGet(() -> SellerPayoutAccount.builder()
                         .payoutAccountId("PACCT-" + shortId())
-                        .sellerId(seller.getSellerId())
+                        .sellerId(sellerId)
                         .createdAt(LocalDateTime.now())
                         .build());
 
@@ -105,7 +106,8 @@ public class SellerPayoutAccountService {
         account.setReviewedBy(null);
         account.setReviewedAt(null);
 
-        SellerProfile profile = sellerProfileRepository.findById(seller.getSellerId()).orElse(seller);
+        SellerProfile profile = sellerProfileRepository.findById(sellerId)
+                .orElseThrow(() -> new IllegalArgumentException("Seller profile not found: " + sellerId));
         profile.setBusinessType(businessType);
         profile.setLegalName(legalName);
         profile.setBusinessRegistrationNumber(businessRegNo);
@@ -122,7 +124,7 @@ public class SellerPayoutAccountService {
     public SellerPayoutAccountResponse review(String sellerId,
                                               String operatorId,
                                               ReviewSellerPayoutAccountRequest request) {
-        SellerPayoutAccount account = payoutAccountRepository.findBySellerId(sellerId)
+        SellerPayoutAccount account = payoutAccountRepository.findBySellerIdForUpdate(sellerId)
                 .orElseThrow(() -> new IllegalArgumentException("Seller payout account not found: " + sellerId));
         if (account.getStatus() != SellerPayoutAccountStatus.PENDING_REVIEW) {
             throw new IllegalArgumentException("Seller payout account is not waiting for review: " + sellerId);
@@ -142,13 +144,12 @@ public class SellerPayoutAccountService {
 
     @Transactional
     public SellerPayoutAccountResponse syncForOwner(String ownerUserId, String ownerCustomerId) {
-        SellerProfile seller = requireSellerForOwner(ownerUserId, ownerCustomerId);
-        return syncOnboardingStatus(seller.getSellerId());
+        return syncOnboardingStatus(requireSellerIdForOwner(ownerUserId, ownerCustomerId));
     }
 
     @Transactional
     public SellerPayoutAccountResponse syncOnboardingStatus(String sellerId) {
-        SellerPayoutAccount account = payoutAccountRepository.findBySellerId(sellerId)
+        SellerPayoutAccount account = payoutAccountRepository.findBySellerIdForUpdate(sellerId)
                 .orElseThrow(() -> new IllegalArgumentException("Seller payout account not found: " + sellerId));
         SellerProfile seller = sellerProfileRepository.findById(sellerId)
                 .orElseThrow(() -> new IllegalArgumentException("Seller profile not found: " + sellerId));
@@ -157,9 +158,7 @@ public class SellerPayoutAccountService {
             return toResponse(account);
         }
         SellerOnboardingGateway.SellerOnboardingResult result;
-        String providerSellerId = account.getProviderSellerId() != null
-                ? account.getProviderSellerId()
-                : seller.getProviderSellerId();
+        String providerSellerId = account.getProviderSellerId();
         if (providerSellerId == null || providerSellerId.isBlank()) {
             if (account.getStatus() != SellerPayoutAccountStatus.VERIFIED) {
                 throw new IllegalArgumentException("운영자 검수가 끝난 정산 계좌만 지급대행에 등록할 수 있습니다.");
@@ -330,15 +329,16 @@ public class SellerPayoutAccountService {
         return (prefixed + "0000000").substring(0, 12);
     }
 
-    private SellerProfile requireSellerForOwner(String ownerUserId, String ownerCustomerId) {
+    // 프로필을 엔티티로 읽으면 계좌 잠금을 기다리는 동안 낡은 값이 남으므로 ID만 조회한다.
+    private String requireSellerIdForOwner(String ownerUserId, String ownerCustomerId) {
         if (ownerUserId != null && !ownerUserId.isBlank()) {
-            Optional<SellerProfile> byUser = sellerProfileRepository.findByOwnerUserId(ownerUserId);
+            Optional<String> byUser = sellerProfileRepository.findSellerIdByOwnerUserId(ownerUserId);
             if (byUser.isPresent()) {
                 return byUser.get();
             }
         }
         if (ownerCustomerId != null && !ownerCustomerId.isBlank()) {
-            return sellerProfileRepository.findByOwnerCustomerId(ownerCustomerId)
+            return sellerProfileRepository.findSellerIdByOwnerCustomerId(ownerCustomerId)
                     .orElseThrow(() -> new IllegalArgumentException("Seller profile has not been created for the current user."));
         }
         throw new IllegalArgumentException("Seller profile has not been created for the current user.");

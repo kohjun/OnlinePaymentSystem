@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -45,8 +47,9 @@ class SellerPayoutAccountServiceTest {
 
     @Test
     void submitsPayoutAccountForSellerOwnerReview() {
-        when(sellerProfileRepository.findByOwnerUserId("USER-1")).thenReturn(Optional.of(seller()));
-        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.empty());
+        when(sellerProfileRepository.findSellerIdByOwnerUserId("USER-1")).thenReturn(Optional.of("SELLER-1"));
+        when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller()));
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.empty());
         when(payoutAccountRepository.save(any(SellerPayoutAccount.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         SubmitSellerPayoutAccountRequest request = new SubmitSellerPayoutAccountRequest();
@@ -68,7 +71,7 @@ class SellerPayoutAccountServiceTest {
     @Test
     void approvesPendingPayoutAccount() {
         SellerPayoutAccount account = account(SellerPayoutAccountStatus.PENDING_REVIEW);
-        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
         when(payoutAccountRepository.save(any(SellerPayoutAccount.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         ReviewSellerPayoutAccountRequest request = new ReviewSellerPayoutAccountRequest();
@@ -84,7 +87,7 @@ class SellerPayoutAccountServiceTest {
 
     @Test
     void rejectsReviewWhenPayoutAccountIsNotPending() {
-        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account(SellerPayoutAccountStatus.VERIFIED)));
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account(SellerPayoutAccountStatus.VERIFIED)));
 
         ReviewSellerPayoutAccountRequest request = new ReviewSellerPayoutAccountRequest();
         request.setApproved(false);
@@ -95,7 +98,7 @@ class SellerPayoutAccountServiceTest {
     @Test
     void submissionWithOnboardingGatewayRequiresTheFullAccountNumber() {
         connectOnboardingGateway();
-        when(sellerProfileRepository.findByOwnerUserId("USER-1")).thenReturn(Optional.of(seller()));
+        when(sellerProfileRepository.findSellerIdByOwnerUserId("USER-1")).thenReturn(Optional.of("SELLER-1"));
         SubmitSellerPayoutAccountRequest request = submission(null);
         request.setAccountRef("vault://accounts/seller-1");
         request.setAccountLast4("1234");
@@ -115,7 +118,7 @@ class SellerPayoutAccountServiceTest {
         SellerOnboardingGateway gateway = connectOnboardingGateway();
         SellerPayoutAccount account = account(SellerPayoutAccountStatus.PENDING_REVIEW);
         account.setAccountNumberCiphertext(ciphertext);
-        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
         ReviewSellerPayoutAccountRequest request = new ReviewSellerPayoutAccountRequest();
         request.setApproved(true);
 
@@ -131,7 +134,7 @@ class SellerPayoutAccountServiceTest {
     @Test
     void syncRefusesToRegisterAVerifiedAccountWithoutItsNumber() {
         SellerOnboardingGateway gateway = connectOnboardingGateway();
-        when(payoutAccountRepository.findBySellerId("SELLER-1"))
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1"))
                 .thenReturn(Optional.of(account(SellerPayoutAccountStatus.VERIFIED)));
         when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller()));
 
@@ -148,7 +151,7 @@ class SellerPayoutAccountServiceTest {
         SellerOnboardingGateway gateway = connectOnboardingGateway();
         SellerPayoutAccount account = submitted("110-456-789012");
         account.setStatus(status);
-        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
         when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller()));
 
         assertThrows(IllegalArgumentException.class, () -> service.syncOnboardingStatus("SELLER-1"));
@@ -162,7 +165,7 @@ class SellerPayoutAccountServiceTest {
         SellerPayoutAccount account = account(SellerPayoutAccountStatus.VERIFIED);
         account.setProviderSellerId("ts_1");
         account.setProviderSellerStatus(ProviderSellerStatus.APPROVED);
-        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
         when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller()));
         when(gateway.getSellerStatus("ts_1")).thenReturn(new SellerOnboardingGateway.SellerOnboardingResult(
                 false, "TOSS_PAYOUTS", "ts_1", null, ProviderSellerStatus.UNREGISTERED, "HTTP_503", "unavailable"));
@@ -180,9 +183,9 @@ class SellerPayoutAccountServiceTest {
         account.setProviderSellerId("ts_old");
         SellerProfile seller = seller();
         seller.setProviderSellerId("ts_old");
-        when(sellerProfileRepository.findByOwnerUserId("USER-1")).thenReturn(Optional.of(seller));
+        when(sellerProfileRepository.findSellerIdByOwnerUserId("USER-1")).thenReturn(Optional.of("SELLER-1"));
         when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller));
-        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
         when(payoutAccountRepository.save(any(SellerPayoutAccount.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         SellerPayoutAccountResponse response = service.submitForOwner("USER-1", "CUST-1", submission("110-456-789012"));
@@ -191,6 +194,41 @@ class SellerPayoutAccountServiceTest {
         assertNull(account.getProviderSellerId());
         assertNull(seller.getProviderSellerId());
         assertEquals(SellerPayoutAccountStatus.PENDING_REVIEW, response.getStatus());
+    }
+
+    @Test
+    void syncIgnoresTheProviderSellerLeftOnTheProfile() {
+        SellerOnboardingGateway gateway = connectOnboardingGateway();
+        SellerPayoutAccount account = submitted("110-456-789012");
+        account.setStatus(SellerPayoutAccountStatus.VERIFIED);
+        SellerProfile seller = seller();
+        seller.setProviderSellerId("ts_old");
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
+        when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller));
+        when(gateway.registerSeller(any())).thenReturn(new SellerOnboardingGateway.SellerOnboardingResult(
+                true, "TOSS_PAYOUTS", "ts_new", null, ProviderSellerStatus.APPROVAL_REQUIRED, null, null));
+
+        SellerPayoutAccountResponse response = service.syncOnboardingStatus("SELLER-1");
+
+        assertEquals("ts_new", response.getProviderSellerId());
+        assertEquals("ts_new", seller.getProviderSellerId());
+        verify(gateway, never()).getSellerStatus(any());
+    }
+
+    @Test
+    void sellerProfileIsReadOnlyAfterTheAccountIsLocked() {
+        SellerPayoutAccount account = submitted("110-456-789012");
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
+        service.syncForOwner("USER-1", "CUST-1");
+
+        InOrder order = inOrder(payoutAccountRepository, sellerProfileRepository);
+        order.verify(sellerProfileRepository).findSellerIdByOwnerUserId("USER-1");
+        order.verify(payoutAccountRepository).findBySellerIdForUpdate("SELLER-1");
+        order.verify(sellerProfileRepository).findById("SELLER-1");
+        order.verify(sellerProfileRepository).findSellerIdByOwnerUserId("USER-1");
+        order.verify(payoutAccountRepository).findBySellerIdForUpdate("SELLER-1");
+        order.verify(sellerProfileRepository).findById("SELLER-1");
+        verify(sellerProfileRepository, never()).findByOwnerUserId(any());
     }
 
     @SuppressWarnings("unchecked")
@@ -203,8 +241,9 @@ class SellerPayoutAccountServiceTest {
     }
 
     private SellerPayoutAccount submitted(String accountNumber) {
-        when(sellerProfileRepository.findByOwnerUserId("USER-1")).thenReturn(Optional.of(seller()));
-        when(payoutAccountRepository.findBySellerId("SELLER-1")).thenReturn(Optional.empty());
+        when(sellerProfileRepository.findSellerIdByOwnerUserId("USER-1")).thenReturn(Optional.of("SELLER-1"));
+        when(sellerProfileRepository.findById("SELLER-1")).thenReturn(Optional.of(seller()));
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.empty());
         when(payoutAccountRepository.save(any(SellerPayoutAccount.class))).thenAnswer(invocation -> invocation.getArgument(0));
         service.submitForOwner("USER-1", "CUST-1", submission(accountNumber));
         ArgumentCaptor<SellerPayoutAccount> saved = ArgumentCaptor.forClass(SellerPayoutAccount.class);

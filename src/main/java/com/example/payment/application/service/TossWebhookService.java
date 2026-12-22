@@ -29,7 +29,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
@@ -81,6 +83,7 @@ public class TossWebhookService {
     private MarketplaceNotificationService notificationService;
     private ObjectProvider<SellerPayoutTransferGateway> payoutTransferGatewayProvider;
     private ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider;
+    private PlatformTransactionManager transactionManager;
 
     @Autowired(required = false)
     public void setSettlementWebhookDependencies(
@@ -93,7 +96,8 @@ public class TossWebhookService {
             SellerPayoutAccountRepository sellerPayoutAccountRepository,
             MarketplaceNotificationService notificationService,
             ObjectProvider<SellerPayoutTransferGateway> payoutTransferGatewayProvider,
-            ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider
+            ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider,
+            PlatformTransactionManager transactionManager
     ) {
         this.jweCodec = jweCodec;
         this.tossPayoutsProperties = tossPayoutsProperties;
@@ -105,6 +109,7 @@ public class TossWebhookService {
         this.notificationService = notificationService;
         this.payoutTransferGatewayProvider = payoutTransferGatewayProvider;
         this.onboardingGatewayProvider = onboardingGatewayProvider;
+        this.transactionManager = transactionManager;
     }
 
     @Transactional
@@ -285,9 +290,9 @@ public class TossWebhookService {
         if (!hasText(providerSellerId)) {
             throw new IllegalStateException("Seller webhook missing id: " + event.getEventId());
         }
-        if (sellerProfileRepository.findByProviderSellerId(providerSellerId).isEmpty()) {
-            throw new IllegalStateException("Seller profile not found for providerSellerId=" + providerSellerId);
-        }
+        String sellerId = sellerProfileRepository.findByProviderSellerId(providerSellerId)
+                .map(SellerProfile::getSellerId)
+                .orElseThrow(() -> new IllegalStateException("Seller profile not found for providerSellerId=" + providerSellerId));
         SellerOnboardingGateway gateway = onboardingGatewayProvider.getIfAvailable();
         SellerOnboardingGateway.SellerOnboardingResult result =
                 gateway != null ? gateway.getSellerStatus(providerSellerId) : null;
@@ -295,28 +300,28 @@ public class TossWebhookService {
             throw new IllegalStateException("Seller status is not confirmed by the provider: " + event.getEventId());
         }
         ProviderSellerStatus mapped = result.status();
-        // 조회하는 사이 계좌가 다시 제출되면 셀러 ID가 비워진다. 조회 뒤에 다시 읽어 이전 ID를 되살리지 않는다.
-        SellerProfile seller = sellerProfileRepository.findByProviderSellerId(providerSellerId)
-                .orElseThrow(() -> new IllegalStateException("Seller profile not found for providerSellerId=" + providerSellerId));
-        seller.setProviderSellerStatus(mapped);
-        seller.setProviderSellerSyncedAt(LocalDateTime.now());
-        sellerProfileRepository.save(seller);
-
-        if (sellerPayoutAccountRepository != null) {
-            sellerPayoutAccountRepository.findBySellerId(seller.getSellerId()).ifPresent(account -> {
-                account.setProviderSellerStatus(mapped);
-                sellerPayoutAccountRepository.save(account);
+        // 조회하는 사이 계좌가 다시 제출되면 셀러 ID가 비워진다. 계좌를 잠근 뒤 다시 읽어 이전 계좌를 되살리지 않는다.
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            var account = sellerPayoutAccountRepository.findBySellerIdForUpdate(sellerId);
+            SellerProfile seller = sellerProfileRepository.findByProviderSellerId(providerSellerId)
+                    .orElseThrow(() -> new IllegalStateException("Seller profile not found for providerSellerId=" + providerSellerId));
+            seller.setProviderSellerStatus(mapped);
+            seller.setProviderSellerSyncedAt(LocalDateTime.now());
+            sellerProfileRepository.save(seller);
+            account.ifPresent(locked -> {
+                locked.setProviderSellerStatus(mapped);
+                sellerPayoutAccountRepository.save(locked);
             });
-        }
+        });
         if (notificationService != null) {
             notificationService.notifySeller(
-                    seller.getSellerId(),
+                    sellerId,
                     "SELLER_KYC_CHANGED",
                     "정산 셀러 KYC 상태 변경",
                     "토스페이먼츠 지급대행 셀러 심사 상태가 " + mapped.name() + " 로 변경되었습니다.",
                     "SELLER",
-                    seller.getSellerId(),
-                    "seller-kyc:" + seller.getSellerId() + ":" + mapped.name()
+                    sellerId,
+                    "seller-kyc:" + sellerId + ":" + mapped.name()
             );
         }
     }

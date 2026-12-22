@@ -151,10 +151,10 @@ class RealSettlementFlowTest {
                 .ownerUserId("USR-1")
                 .displayName("에브리샵")
                 .build();
-        when(sellerRepo.findByOwnerUserId("USR-1")).thenReturn(Optional.of(profile));
+        when(sellerRepo.findSellerIdByOwnerUserId("USR-1")).thenReturn(Optional.of("SELLER-KYC-1"));
         when(sellerRepo.findById("SELLER-KYC-1")).thenReturn(Optional.of(profile));
         when(sellerRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(accountRepo.findBySellerId("SELLER-KYC-1")).thenReturn(Optional.empty());
+        when(accountRepo.findBySellerIdForUpdate("SELLER-KYC-1")).thenReturn(Optional.empty());
         when(accountRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         SellerPayoutAccountService service = new SellerPayoutAccountService(accountRepo, sellerRepo);
@@ -179,7 +179,7 @@ class RealSettlementFlowTest {
         verify(accountRepo).save(savedAccount.capture());
         SellerPayoutAccount persisted = savedAccount.getValue();
         assertFalse(persisted.getAccountNumberCiphertext().contains("110456789012"));
-        when(accountRepo.findBySellerId("SELLER-KYC-1")).thenReturn(Optional.of(persisted));
+        when(accountRepo.findBySellerIdForUpdate("SELLER-KYC-1")).thenReturn(Optional.of(persisted));
         when(onboardingGateway.registerSeller(any())).thenReturn(new SellerOnboardingGateway.SellerOnboardingResult(
                 true, "TOSS_PAYOUTS", "ts_999", "ESSELLERK1", ProviderSellerStatus.APPROVAL_REQUIRED, null, null));
 

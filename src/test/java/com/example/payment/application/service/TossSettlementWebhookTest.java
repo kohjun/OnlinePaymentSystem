@@ -32,6 +32,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.web.client.RestTemplate;
 import tools.jackson.databind.ObjectMapper;
 
@@ -94,7 +95,7 @@ class TossSettlementWebhookTest {
         when(payouts.findByPayoutIdForUpdate("PO-1")).thenReturn(Optional.of(payout));
         when(payouts.findById("PO-1")).thenReturn(Optional.of(payout));
         when(sellers.findByProviderSellerId("ts_1")).thenReturn(Optional.of(seller));
-        when(accounts.findBySellerId("SELLER-1")).thenReturn(Optional.of(account));
+        when(accounts.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
     }
 
     @Test
@@ -195,6 +196,21 @@ class TossSettlementWebhookTest {
         finishedAs("FAILED");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"id\":\"ts_1\"}", "{\"id\":\"ts_1\",\"status\":\"NEW_STATUS\"}",
+            "{\"id\":\"ts_2\",\"status\":\"KYC_REQUIRED\"}"})
+    void sellerAnswerWithoutAKnownStatusKeepsTheEventRetryable(String answer) {
+        toss.expect(requestTo(BASE + "/v2/sellers/ts_1"))
+                .andRespond(withSuccess(encrypt(objectMapper.readValue(answer, Map.class)), MediaType.TEXT_PLAIN));
+
+        process("seller.changed", "{\"data\":{\"id\":\"ts_1\",\"status\":\"APPROVED\"}}");
+
+        assertEquals(ProviderSellerStatus.APPROVED, seller.getProviderSellerStatus());
+        assertEquals(ProviderSellerStatus.APPROVED, account.getProviderSellerStatus());
+        verify(notifications, never()).notifySeller(any(), any(), any(), any(), any(), any(), any());
+        finishedAs("FAILED");
+    }
+
     @Test
     void sellerWhoseAccountWasResubmittedDuringTheLookupIsNotOverwritten() {
         when(sellers.findByProviderSellerId("ts_1")).thenReturn(Optional.of(seller), Optional.empty());
@@ -204,6 +220,7 @@ class TossSettlementWebhookTest {
         process("seller.changed", "{\"data\":{\"id\":\"ts_1\",\"status\":\"APPROVED\"}}");
 
         verify(sellers, never()).save(any());
+        verify(accounts, never()).save(any());
         finishedAs("FAILED");
     }
 
@@ -256,7 +273,8 @@ class TossSettlementWebhookTest {
         service.setSettlementWebhookDependencies(jweCodec, properties, transfers, payouts,
                 new PayoutTransferClaimWriter(payouts, transfers, mock(MarketplaceOrderRepository.class),
                         mock(CommerceSettlementGuard.class)),
-                sellers, accounts, notifications, payoutGateways, sellerGateways);
+                sellers, accounts, notifications, payoutGateways, sellerGateways,
+                mock(PlatformTransactionManager.class));
         return service;
     }
 }

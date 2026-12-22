@@ -149,4 +149,26 @@ class TossPayoutJweAndOnboardingTest {
         assertEquals("ts_live_101", result.providerSellerId());
         assertEquals("PROVIDER_ERROR", result.errorCode());
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"id\":\"ts_live_101\"}", "{\"id\":\"ts_live_101\",\"status\":\"NEW_STATUS\"}",
+            "{\"id\":\"ts_other\",\"status\":\"APPROVED\"}"})
+    void sellerLookupWithoutAKnownStatusOfThatSellerIsNotConfirmed(String answer) {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsProperties props = new TossPayoutsProperties();
+        props.setSecretKey("test_sk_onboarding");
+        props.setSecurityKey(TEST_HEX_KEY);
+        TossPayoutsSellerOnboardingGateway gateway =
+                new TossPayoutsSellerOnboardingGateway(restTemplate, props, objectMapper);
+        server.expect(requestTo("https://api.tosspayments.com/v2/sellers/ts_live_101"))
+                .andRespond(withSuccess(jweCodec.encrypt(objectMapper.readValue(answer, Map.class), TEST_HEX_KEY),
+                        MediaType.TEXT_PLAIN));
+
+        var result = gateway.getSellerStatus("ts_live_101");
+
+        assertFalse(result.statusConfirmed());
+        assertEquals(ProviderSellerStatus.UNREGISTERED, result.status());
+        assertEquals("ts_live_101", result.providerSellerId());
+    }
 }

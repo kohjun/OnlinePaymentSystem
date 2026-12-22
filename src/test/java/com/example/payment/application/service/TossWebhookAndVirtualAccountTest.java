@@ -126,7 +126,8 @@ class TossWebhookAndVirtualAccountTest {
         );
         webhookService.setSettlementWebhookDependencies(
                 jweCodec, payoutsProps, transferRepo, payoutRepo,
-                claimWriter, sellerRepo, accountRepo, notifService, payoutGateways, onboardingGateways
+                claimWriter, sellerRepo, accountRepo, notifService, payoutGateways, onboardingGateways,
+                mock(org.springframework.transaction.PlatformTransactionManager.class)
         );
 
         when(whRepo.findByDedupeKey(any())).thenReturn(Optional.empty());
@@ -194,7 +195,7 @@ class TossWebhookAndVirtualAccountTest {
                 .sellerId("SELLER-55").providerSellerId("ts_55")
                 .providerSellerStatus(ProviderSellerStatus.APPROVAL_REQUIRED).build();
         when(sellerRepo.findByProviderSellerId("ts_55")).thenReturn(Optional.of(seller));
-        when(accountRepo.findBySellerId("SELLER-55")).thenReturn(Optional.of(SellerPayoutAccount.builder()
+        when(accountRepo.findBySellerIdForUpdate("SELLER-55")).thenReturn(Optional.of(SellerPayoutAccount.builder()
                 .payoutAccountId("PA-55").sellerId("SELLER-55").build()));
         when(onboardingGateway.getSellerStatus("ts_55")).thenReturn(new SellerOnboardingGateway.SellerOnboardingResult(
                 true, "TOSS_PAYOUTS", "ts_55", "ESSELLER55", ProviderSellerStatus.APPROVED, null, null));
