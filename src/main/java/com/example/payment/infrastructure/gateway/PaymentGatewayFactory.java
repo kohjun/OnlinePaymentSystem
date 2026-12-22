@@ -116,6 +116,7 @@ public class PaymentGatewayFactory {
                 return "NAVER_GATEWAY";
 
             case "BANK_TRANSFER":
+            case "VIRTUAL_ACCOUNT":
                 return "TOSS_PAYMENTS"; // 토스에서 계좌이체도 지원
 
             case "MOBILE_PAY":

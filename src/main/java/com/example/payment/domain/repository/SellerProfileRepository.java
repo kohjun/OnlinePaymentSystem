@@ -18,6 +18,8 @@ public interface SellerProfileRepository extends JpaRepository<SellerProfile, St
 
     Optional<SellerProfile> findByOwnerCustomerId(String ownerCustomerId);
 
+    Optional<SellerProfile> findByProviderSellerId(String providerSellerId);
+
     long countByVerificationStatus(SellerVerificationStatus verificationStatus);
 
     List<SellerProfile> findByVerificationStatusOrderByVerificationSubmittedAtAsc(

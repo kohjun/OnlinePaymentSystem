@@ -33,6 +33,7 @@ public class MarketplaceOrderResponse {
     private String reservationId;
     private String orderId;
     private String paymentId;
+    private String paymentMethod;
     private String workflowId;
     private String sourceId;
     private String seatId;
@@ -64,6 +65,9 @@ public class MarketplaceOrderResponse {
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss['Z']")
     private LocalDateTime buyerConfirmedAt;
+
+    @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss['Z']")
+    private LocalDateTime autoConfirmAt;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss['Z']")
     private LocalDateTime disputedAt;

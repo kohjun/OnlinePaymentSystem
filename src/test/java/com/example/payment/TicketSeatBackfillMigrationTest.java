@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** V52는 좌석 없이 저장된 기존 판매를 채우되, 이미 중복 판매된 좌석 때문에 배포가 멈추면 안 된다. */
+/** V53은 좌석 없이 저장된 기존 판매를 채우되, 이미 중복 판매된 좌석 때문에 배포가 멈추면 안 된다. */
 @Tag("integration")
 @Testcontainers(disabledWithoutDocker = true)
 class TicketSeatBackfillMigrationTest {
@@ -29,7 +29,7 @@ class TicketSeatBackfillMigrationTest {
 
     @Test
     void backfillsSeatsAndSurfacesSeatsThatWereAlreadySoldTwice() {
-        migrateTo("51");
+        migrateTo("52");
         SingleConnectionDataSource dataSource = new SingleConnectionDataSource(
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword(), true);
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
@@ -85,7 +85,7 @@ class TicketSeatBackfillMigrationTest {
             dataSource.destroy();
         }
 
-        migrateTo("52");
+        migrateTo("53");
 
         SingleConnectionDataSource verification = new SingleConnectionDataSource(
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword(), true);

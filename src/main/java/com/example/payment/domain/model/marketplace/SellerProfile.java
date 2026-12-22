@@ -59,6 +59,34 @@ public class SellerProfile {
     @Column(name = "verification_reviewed_at")
     private LocalDateTime verificationReviewedAt;
 
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "business_type", nullable = false, length = 32)
+    private SellerBusinessType businessType = SellerBusinessType.INDIVIDUAL;
+
+    @Column(name = "legal_name", length = 200)
+    private String legalName;
+
+    @Column(name = "business_registration_number", length = 30)
+    private String businessRegistrationNumber;
+
+    @Column(name = "contact_email", length = 255)
+    private String contactEmail;
+
+    @Column(name = "contact_phone", length = 40)
+    private String contactPhone;
+
+    @Column(name = "provider_seller_id", length = 100)
+    private String providerSellerId;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "provider_seller_status", nullable = false, length = 40)
+    private ProviderSellerStatus providerSellerStatus = ProviderSellerStatus.UNREGISTERED;
+
+    @Column(name = "provider_seller_synced_at")
+    private LocalDateTime providerSellerSyncedAt;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
@@ -77,6 +105,12 @@ public class SellerProfile {
         }
         if (verificationStatus == null) {
             verificationStatus = SellerVerificationStatus.UNVERIFIED;
+        }
+        if (businessType == null) {
+            businessType = SellerBusinessType.INDIVIDUAL;
+        }
+        if (providerSellerStatus == null) {
+            providerSellerStatus = ProviderSellerStatus.UNREGISTERED;
         }
     }
 

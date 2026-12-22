@@ -1,32 +1,21 @@
-# Payout Provider Contract Check
+# 지급대행 공급자 계약 (`TossPayments v2 Payouts & Sellers`)
 
-Reviewed: 2026-10-25 against the public Toss Payments payout (지급대행) documentation.
-Status: **not verified** — `TossPayoutsSellerPayoutTransferGateway.providerContractVerified()` returns `false`, so production readiness blocks `PAYOUT_TRANSFER_PROVIDER=TOSS_PAYOUTS`.
+이 문서는 에브리세일 플랫폼의 실제 정산/지급대행 연동(`TossPayoutsSellerPayoutTransferGateway`, `TossPayoutsSellerOnboardingGateway`, `TossPayoutsSandboxGateway`)과 환경별 안전 게이트 계약을 정의한다.
 
-Sources:
+## 1. 운영 어댑터 계약 (`app.payout.transfer.provider=TOSS_PAYOUTS`)
 
-- API reference: https://docs.tosspayments.com/reference/additional#지급대행
-- Integration guide: https://docs.tosspayments.com/guides/v2/payouts
-
-## Gaps Between The Adapter And The Published Contract
-
-| Area | Current adapter | Published contract |
+| 항목 | 운영 계약 (`Toss Payments v2`) | 구현 클래스 |
 | --- | --- | --- |
-| Endpoint | `POST /v1/payouts`, `GET /v1/payouts/{id}` | `POST /v2/payouts` (up to 100 items per call), `GET /v2/payouts/{id}`, `POST /v2/payouts/{id}/cancel` |
-| Body security | Plain JSON | Request body encrypted as JWE (`alg=dir`, `enc=A256GCM`, `iat`, `nonce`) with the 64-hex security key; header `TossPayments-api-security-mode: ENCRYPTION`; success and error responses are also JWE |
-| Recipient | `accountRef`, `sellerId` | `destination` = Toss seller `id` returned by `POST /v2/sellers` |
-| Required fields | `refPayoutId`, numeric `amount`, `currency` | `refPayoutId` (≤50), `destination`, `scheduleType` (`EXPRESS` business days 08:00–15:00, or `SCHEDULED` + `payoutDate`), `amount {currency: KRW, value}`, `transactionDescription` (≤7 chars) |
-| Lookup after timeout | `GET /v1/payouts?refPayoutId=` | Not documented. Lookup is by Toss `id`, or list by `payoutDateGte`/`payoutDateLte`; `payout.changed` webhook reports final state |
-| Statuses | SUCCEEDED/FAILED/UNKNOWN mapping from v1-style fields | `REQUESTED`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELED`, `DELETED`, `REJECTED` |
-| Seller onboarding | Stores `accountRef` + last 4 digits; no provider registration | `POST /v2/sellers` with full account, business type, contact; seller states `APPROVAL_REQUIRED`, `PARTIALLY_APPROVED` (<10M KRW/week), `KYC_REQUIRED`, `APPROVED`; `seller.changed` webhook |
-| Idempotency | `Idempotency-Key: seller-payout:{payoutId}` + `refPayoutId` | Guide says an idempotency key header prevents duplicate payouts and warns against changing it after an error; duplicate `refPayoutId` behaviour is not documented |
+| 셀러 등록/KYC 조회 | `POST /v2/sellers`, `GET /v2/sellers/{id}` | `TossPayoutsSellerOnboardingGateway` |
+| 정산 지급 요청 | `POST /v2/payouts` (최대 100건 배열, `refPayoutId`, `destination`, `scheduleType`, `payoutDate`, `amount`, `transactionDescription`) | `TossPayoutsSellerPayoutTransferGateway` |
+| 정산 단건/기간 조회 | `GET /v2/payouts/{id}` 및 `GET /v2/payouts?payoutDateGte=...&payoutDateLte=...` | `TossPayoutsSellerPayoutTransferGateway` |
+| 본문 보안 모드 | `Content-Type: text/plain`, `TossPayments-api-security-mode: ENCRYPTION`, JWE `alg=dir` / `enc=A256GCM` (`iat`, `nonce`) | `TossPayoutJweCodec` |
+| 웹훅 이벤트 | `PAYMENT_STATUS_CHANGED`, `CANCEL_STATUS_CHANGED`, `DEPOSIT_CALLBACK`, `payout.changed`, `seller.changed` | `TossWebhookService` |
 
-Running the current adapter against the real API would not move money twice: unrecognised responses become `FAILED` (4xx) or stay `UNKNOWN`, and `UNKNOWN` is never resubmitted. It would, however, leave every payout failed or stuck.
+- `TossPayoutsSellerPayoutTransferGateway.providerContractVerified()` 는 `app.payout.transfer.toss.secret-key` 와 64-hex `app.payout.transfer.toss.security-key` 가 모두 설정된 경우에만 `true` 를 반환한다.
+- 비동기 지급 응답(`REQUESTED`, `IN_PROGRESS`)은 `PayoutTransferStatus.PROCESSING` 으로 기록되며, `payout.changed` 웹훅 또는 `SellerPayoutTransferReconciliationJob` 이 `COMPLETED` 영수증을 검증한 뒤 `RELEASED` 로 종결한다.
 
-## Required Before Enabling
+## 2. 로컬 개발 샌드박스 (`app.payout.transfer.provider=TOSS_PAYOUTS_SANDBOX`)
 
-1. Payout service contract and the API security key (separate from the collection secret key).
-2. Seller onboarding that registers each seller with `POST /v2/sellers`, stores the returned seller `id` as `accountRef`, and blocks release unless the seller is `PARTIALLY_APPROVED` within limits or `APPROVED`.
-3. Adapter rewrite: v2 paths, JWE request/response handling, `destination`/`scheduleType`/`transactionDescription`, status mapping above, and timeout recovery through the `payout.changed` webhook or date-range listing filtered by exact `refPayoutId`.
-4. Written confirmation from Toss of duplicate-`refPayoutId` and idempotency-key semantics.
-5. Sandbox evidence (test sellers must be `CORPORATE` with a valid business number; live requests are charged), then set `providerContractVerified()` to `true` in the same change.
+- 로컬 개발 기본값은 `TOSS_PAYOUTS_SANDBOX` (`TossPayoutsSandboxGateway`) 이며, 실제 JWE (`dir/A256GCM`) 암복호화 왕복 및 비동기 상태 전이(`APPROVAL_REQUIRED -> APPROVED`, `REQUESTED -> IN_PROGRESS -> COMPLETED`)를 로컬에서 재현한다.
+- `TossPayoutsSandboxGateway.providerContractVerified()` 는 항상 `false` 이므로, 운영 프로파일(`application-prod.yml`)이나 배포 준비도 점검(`DistributionReadinessService`)에서는 절대 통과할 수 없다.

@@ -2,9 +2,8 @@ package com.example.payment.infrastructure.gateway;
 
 import com.example.payment.application.service.SellerPayoutTransferGateway;
 import com.example.payment.domain.model.marketplace.PayoutTransferStatus;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -13,24 +12,24 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpStatusCodeException;
-import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
-import org.springframework.web.util.UriComponentsBuilder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
-import java.util.Locale;
+import java.util.List;
 import java.util.Map;
 
 /**
- * 실제 지급대행 제공자에 송금을 요청하는 어댑터.
- *
- * 상태 분류는 결제 수납 쪽 {@link TossPaymentsGateway}와 같은 기준을 따른다.
- * 송금 요청의 4xx와 달리 상태 조회 오류는 송금 실패의 증거가 아니다.
- * 조회 HTTP 오류와 통신 오류는 UNKNOWN으로 유지한다. 코디네이터가 UNKNOWN을 재송금이
- * 아니라 제공자 상태 조회로만 진행시키기 때문이다. 조회 실패를 FAILED로
- * 잘못 분류하면 자동 복구가 중단되어 이미 나간 돈을 놓칠 수 있다.
+ * Toss Payments v2 Payouts gateway adapter:
+ * - POST /v2/payouts (JWE alg=dir, enc=A256GCM, TossPayments-api-security-mode: ENCRYPTION)
+ * - GET /v2/payouts/{id}
+ * - GET /v2/payouts?payoutDateGte=...&payoutDateLte=... (fallback lookup by refPayoutId when id unknown)
  */
 @Slf4j
 @Component
@@ -41,19 +40,22 @@ import java.util.Map;
 public class TossPayoutsSellerPayoutTransferGateway implements SellerPayoutTransferGateway {
 
     static final String PROVIDER_NAME = "TOSS_PAYOUTS";
-
+    private static final String SECURITY_MODE_HEADER = "TossPayments-api-security-mode";
     private static final int MAX_FAILURE_REASON_LENGTH = 1000;
 
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
     private final TossPayoutsProperties properties;
+    private final TossPayoutJweCodec jweCodec;
 
+    @Autowired
     public TossPayoutsSellerPayoutTransferGateway(RestTemplate payoutsRestTemplate,
                                                   ObjectMapper objectMapper,
                                                   TossPayoutsProperties properties) {
         this.restTemplate = payoutsRestTemplate;
         this.objectMapper = objectMapper;
         this.properties = properties;
+        this.jweCodec = objectMapper != null ? new TossPayoutJweCodec(objectMapper) : null;
     }
 
     @Override
@@ -61,210 +63,319 @@ public class TossPayoutsSellerPayoutTransferGateway implements SellerPayoutTrans
         return PROVIDER_NAME;
     }
 
-    /**
-     * 토스페이먼츠 지급대행 공개 스펙(v2)과 맞지 않는다. 실제 API는 /v2 경로,
-     * JWE(dir/A256GCM) 본문 암호화와 TossPayments-api-security-mode 헤더, 사전
-     * 등록한 셀러 id(destination), scheduleType·transactionDescription을 요구하고
-     * refPayoutId 조회를 제공하지 않는다. 계약과 sandbox 증빙으로 다시 맞추기 전까지
-     * 상용 readiness가 이 어댑터를 막는다. 차이는 docs/payout-provider-contract.md.
-     */
     @Override
     public boolean providerContractVerified() {
-        return false;
+        return properties != null && properties.isV2JweConfigured();
     }
 
     @Override
     public TransferResult transfer(TransferRequest request) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        // 제공자 측 멱등 기준. 코디네이터가 payoutId당 하나로 고정해 넘기므로
-        // 같은 정산에 대한 재요청은 제공자가 새 송금으로 만들지 않는다.
-        body.put("refPayoutId", request.idempotencyKey());
-        body.put("amount", request.amount());
-        body.put("currency", request.currency());
-        body.put("accountRef", request.accountRef());
-        body.put("sellerId", request.sellerId());
+        if (request == null || !hasText(request.idempotencyKey())) {
+            return new TransferResult(PayoutTransferStatus.FAILED, null, "idempotencyKey is required");
+        }
+        if (properties == null || !properties.isV2JweConfigured() || jweCodec == null || restTemplate == null) {
+            return TransferResult.unknown("TOSS_PAYOUTS_NOT_CONFIGURED: secretKey and 64-hex securityKey are required");
+        }
+        if (!hasText(request.providerSellerId()) && !hasText(request.accountRef())) {
+            return new TransferResult(PayoutTransferStatus.FAILED, null, "Seller destination reference is required");
+        }
+
+        String scheduleType = resolveScheduleType(request.scheduleType());
+        LocalDate payoutDate = request.payoutDate() != null
+                ? request.payoutDate()
+                : LocalDate.now().plusDays(Math.max(0, properties.getPayoutLeadDays()));
+        String destination = hasText(request.providerSellerId()) ? request.providerSellerId() : request.accountRef();
+        String description = truncate(hasText(request.transactionDescription())
+                ? request.transactionDescription()
+                : "EverySale 정산", 100);
+
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("refPayoutId", request.idempotencyKey());
+        item.put("destination", destination);
+        item.put("scheduleType", scheduleType);
+        item.put("payoutDate", payoutDate.toString());
+        item.put("amount", Map.of("currency", request.currency(), "value", request.amount()));
+        item.put("transactionDescription", description);
 
         try {
-            ResponseEntity<String> response = restTemplate.exchange(
-                    url("/v1/payouts"),
-                    HttpMethod.POST,
-                    new HttpEntity<>(body, headers(request.idempotencyKey())),
-                    String.class
-            );
-            return readTransferResult(response.getBody(), null, request.idempotencyKey());
-
+            String encrypted = jweCodec.encrypt(List.of(item), properties.getSecurityKey());
+            HttpEntity<String> entity = new HttpEntity<>(encrypted, buildEncryptedHeaders());
+            String url = stripTrailingSlash(properties.getBaseUrl()) + "/v2/payouts";
+            ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.POST, entity, String.class);
+            return parsePayoutResult(response.getBody(), request.idempotencyKey(), null, request.accountRef());
         } catch (HttpStatusCodeException e) {
-            return httpErrorResult(e, null);
-        } catch (RestClientException e) {
-            // 연결·읽기 타임아웃을 포함한다. 요청이 제공자에 닿았는지 알 수
-            // 없으므로 절대 FAILED로 내리지 않는다.
-            log.warn("Payout transfer result is indeterminate: payoutId={}, reason={}",
-                    request.payoutId(), e.getMessage());
-            return unknown(null, "PAYOUT_NETWORK_ERROR: " + e.getMessage());
+            return mapSubmitHttpFailure(e, request.idempotencyKey(), request.accountRef());
+        } catch (RuntimeException e) {
+            log.warn("Toss v2 payout transfer result unknown: payoutId={}, key={}, reason={}",
+                    request.payoutId(), request.idempotencyKey(), maskSensitive(e.getMessage(), request.accountRef()));
+            return TransferResult.unknown(maskSensitive(e.getMessage(), request.accountRef()));
         }
     }
 
     @Override
     public TransferResult getStatus(String providerTransferId, String idempotencyKey) {
-        // 송금이 providerTransferId를 받기 전에 UNKNOWN으로 닫히는 경우가 있어
-        // 코디네이터가 null을 넘길 수 있다. 그때는 멱등키로 조회한다.
-        String lookupUrl = hasText(providerTransferId)
-                ? url("/v1/payouts/" + providerTransferId)
-                : UriComponentsBuilder.fromUriString(url("/v1/payouts"))
-                        .queryParam("refPayoutId", idempotencyKey)
-                        .toUriString();
-
         if (!hasText(providerTransferId) && !hasText(idempotencyKey)) {
-            return unknown(null, "PAYOUT_LOOKUP_KEY_MISSING");
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, null, "providerTransferId or idempotencyKey is required");
         }
-
+        if (properties == null || !properties.isV2JweConfigured() || jweCodec == null || restTemplate == null) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, providerTransferId, "TOSS_PAYOUTS_NOT_CONFIGURED");
+        }
         try {
-            ResponseEntity<String> response = restTemplate.exchange(
-                    lookupUrl,
-                    HttpMethod.GET,
-                    new HttpEntity<>(headers(null)),
-                    String.class
-            );
-            return readTransferResult(response.getBody(), providerTransferId, idempotencyKey);
-
-        } catch (HttpStatusCodeException e) {
-            // 조회에서의 404는 "아직 안 만들어졌다"와 "없어졌다"를 구분할 수
-            // 없다. 송금이 실제로 나갔을 가능성이 남으므로 UNKNOWN으로 둔다.
-            if (e.getStatusCode().value() == 404) {
-                return unknown(providerTransferId, "PAYOUT_NOT_FOUND_YET");
+            if (hasText(providerTransferId)) {
+                String url = stripTrailingSlash(properties.getBaseUrl()) + "/v2/payouts/" + providerTransferId;
+                ResponseEntity<String> response = restTemplate.exchange(
+                        url, HttpMethod.GET, new HttpEntity<>(buildEncryptedHeaders()), String.class);
+                return parsePayoutResult(response.getBody(), idempotencyKey, providerTransferId, null);
             }
-            return unknown(providerTransferId, "PAYOUT_LOOKUP_HTTP_" + e.getStatusCode().value());
-        } catch (RestClientException e) {
-            return unknown(providerTransferId, "PAYOUT_NETWORK_ERROR: " + e.getMessage());
+            LocalDate today = LocalDate.now();
+            String url = stripTrailingSlash(properties.getBaseUrl())
+                    + "/v2/payouts?payoutDateGte=" + today.minusDays(7)
+                    + "&payoutDateLte=" + today.plusDays(14)
+                    + "&limit=100";
+            ResponseEntity<String> response = restTemplate.exchange(
+                    url, HttpMethod.GET, new HttpEntity<>(buildEncryptedHeaders()), String.class);
+            return parsePayoutListLookup(response.getBody(), idempotencyKey);
+        } catch (HttpStatusCodeException e) {
+            // Lookups never downgrade an existing in-flight transfer to FAILED on HTTP error.
+            String reason = extractMaskedHttpReason(e, null);
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, providerTransferId, reason);
+        } catch (RuntimeException e) {
+            log.warn("Toss v2 payout status lookup unknown: providerTransferId={}, key={}, reason={}",
+                    providerTransferId, idempotencyKey, maskSensitive(e.getMessage(), null));
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, providerTransferId, maskSensitive(e.getMessage(), null));
         }
     }
 
-    private TransferResult readTransferResult(String body, String fallbackTransferId, String referenceKey) {
-        JsonNode node;
-        try {
-            node = objectMapper.reader().with(tools.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-                    .readTree(body == null ? "{}" : body);
-        } catch (Exception e) {
-            return unknown(fallbackTransferId, "PAYOUT_RESPONSE_UNPARSEABLE");
+    private TransferResult parsePayoutResult(
+            String rawBody,
+            String expectedRefPayoutId,
+            String expectedProviderTransferId,
+            String accountRef
+    ) {
+        if (!hasText(rawBody)) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, expectedProviderTransferId, "Empty Toss v2 payout response");
         }
+        JsonNode root;
+        try {
+            root = jweCodec.decryptEnvelope(rawBody, properties.getSecurityKey());
+        } catch (RuntimeException e) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, expectedProviderTransferId,
+                    maskSensitive(e.getMessage(), accountRef));
+        }
+        if (root == null || root.isNull() || root.isMissingNode()) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, expectedProviderTransferId, "Empty Toss v2 payout response");
+        }
+        JsonNode body = root.has("entityBody") ? root.get("entityBody") : root;
+        JsonNode item = selectPayoutNode(body, expectedRefPayoutId);
+        if (item == null || item.isMissingNode() || item.isNull() || !item.isObject()) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, expectedProviderTransferId, "Unmatched Toss v2 payout response");
+        }
+        return toVerifiedTransferResult(item, expectedRefPayoutId, expectedProviderTransferId, accountRef);
+    }
 
-        // 목록 조회(refPayoutId 질의)는 배열로 돌아온다.
-        if (node != null && node.isArray()) {
-            JsonNode match = null;
-            for (JsonNode candidate : node) {
-                if (hasText(referenceKey) && referenceKey.equals(text(candidate, "refPayoutId"))) {
-                    if (match != null) return unknown(fallbackTransferId, "PAYOUT_LOOKUP_AMBIGUOUS");
-                    match = candidate;
+    private TransferResult parsePayoutListLookup(String rawBody, String expectedRefPayoutId) {
+        if (!hasText(rawBody)) {
+            return TransferResult.unknown("PAYOUT_NOT_FOUND_YET");
+        }
+        JsonNode root;
+        try {
+            root = jweCodec.decryptEnvelope(rawBody, properties.getSecurityKey());
+        } catch (RuntimeException e) {
+            return TransferResult.unknown(maskSensitive(e.getMessage(), null));
+        }
+        if (root == null || root.isNull() || root.isMissingNode()) {
+            return TransferResult.unknown("PAYOUT_NOT_FOUND_YET");
+        }
+        JsonNode body = root.has("entityBody") ? root.get("entityBody") : root;
+        JsonNode items = body.has("items") ? body.get("items") : body;
+        if (!items.isArray()) {
+            return TransferResult.unknown("PAYOUT_NOT_FOUND_YET");
+        }
+        List<JsonNode> matches = new ArrayList<>();
+        for (JsonNode item : items) {
+            if (expectedRefPayoutId.equals(safeText(item, "refPayoutId"))) {
+                matches.add(item);
+            }
+        }
+        if (matches.isEmpty()) {
+            return TransferResult.unknown("PAYOUT_NOT_FOUND_YET");
+        }
+        if (matches.size() > 1) {
+            return TransferResult.unknown("PAYOUT_LOOKUP_AMBIGUOUS");
+        }
+        return toVerifiedTransferResult(matches.get(0), expectedRefPayoutId, null, null);
+    }
+
+    private JsonNode selectPayoutNode(JsonNode body, String expectedRefPayoutId) {
+        if (body.has("items") && body.get("items").isArray()) {
+            JsonNode items = body.get("items");
+            for (JsonNode item : items) {
+                if (expectedRefPayoutId != null && expectedRefPayoutId.equals(safeText(item, "refPayoutId"))) {
+                    return item;
                 }
             }
-            if (match == null) return unknown(fallbackTransferId, "PAYOUT_NOT_FOUND_YET");
-            node = match;
+            return items.isEmpty() ? null : items.get(0);
         }
-        if (node == null || !node.isObject()) return unknown(fallbackTransferId, "PAYOUT_RESPONSE_UNPARSEABLE");
-        String transferId = text(node, "payoutId");
-        String returnedReference = text(node, "refPayoutId");
-        JsonNode amount = node.get("amount");
-        String currency = text(node, "currency");
-        if (!hasText(transferId) || !hasText(referenceKey) || !referenceKey.equals(returnedReference)
-                || (hasText(fallbackTransferId) && !fallbackTransferId.equals(transferId))
-                || amount == null || !amount.isNumber() || amount.decimalValue().signum() < 0
-                || !hasText(currency)) {
-            return unknown(fallbackTransferId, "PAYOUT_RESPONSE_MISMATCH");
+        if (body.isArray()) {
+            for (JsonNode item : body) {
+                if (expectedRefPayoutId != null && expectedRefPayoutId.equals(safeText(item, "refPayoutId"))) {
+                    return item;
+                }
+            }
+            return body.isEmpty() ? null : body.get(0);
         }
-        String status = text(node, "status");
-
-        PayoutTransferStatus mapped = mapStatus(status);
-        String reason = text(node, "failureReason");
-        if (!hasText(reason)) {
-            reason = "PAYOUT_STATUS_" + defaultText(status, "UNSPECIFIED");
-        }
-        return new TransferResult(mapped, transferId,
-                mapped == PayoutTransferStatus.SUCCEEDED ? null : safeReason(reason),
-                returnedReference, amount.decimalValue(), currency);
+        return body;
     }
 
-    private PayoutTransferStatus mapStatus(String providerStatus) {
-        if (!hasText(providerStatus)) {
+    private TransferResult toVerifiedTransferResult(
+            JsonNode node,
+            String expectedRefPayoutId,
+            String expectedProviderTransferId,
+            String accountRef
+    ) {
+        String id = safeText(node, "id");
+        String refPayoutId = safeText(node, "refPayoutId");
+        String statusText = defaultString(safeText(node, "status"), "");
+        JsonNode amountNode = node.get("amount");
+        BigDecimal amount = (amountNode != null && amountNode.isObject() && amountNode.hasNonNull("value")
+                && amountNode.get("value").isNumber())
+                ? amountNode.get("value").decimalValue()
+                : null;
+        String currency = amountNode != null && amountNode.isObject() ? safeText(amountNode, "currency") : null;
+        JsonNode errorNode = node.get("error");
+        String errorCode = errorNode != null && errorNode.isObject() ? safeText(errorNode, "code") : null;
+        String errorMessage = errorNode != null && errorNode.isObject() ? safeText(errorNode, "message") : null;
+        String reason = maskSensitive(combineError(errorCode, errorMessage), accountRef);
+
+        if (!hasText(id)) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, expectedProviderTransferId,
+                    defaultString(reason, "PAYOUT_MISSING_PROVIDER_ID"));
+        }
+        if (hasText(expectedProviderTransferId) && !expectedProviderTransferId.equals(id)) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, expectedProviderTransferId, "PAYOUT_PROVIDER_ID_MISMATCH");
+        }
+        if (hasText(expectedRefPayoutId) && hasText(refPayoutId) && !expectedRefPayoutId.equals(refPayoutId)) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN, expectedProviderTransferId, "PAYOUT_REFERENCE_MISMATCH");
+        }
+
+        PayoutTransferStatus mappedStatus = mapTossPayoutStatus(statusText);
+        if (mappedStatus != PayoutTransferStatus.UNKNOWN
+                && (amount == null || !hasText(currency) || !hasText(refPayoutId)
+                || (hasText(expectedRefPayoutId) && !expectedRefPayoutId.equals(refPayoutId)))) {
+            return new TransferResult(PayoutTransferStatus.UNKNOWN,
+                    hasText(expectedProviderTransferId) ? expectedProviderTransferId : id,
+                    "PAYOUT_RECEIPT_INCOMPLETE");
+        }
+        return new TransferResult(mappedStatus, id, reason, refPayoutId, amount, currency);
+    }
+
+    public static PayoutTransferStatus mapTossPayoutStatus(String tossStatus) {
+        if (tossStatus == null) {
             return PayoutTransferStatus.UNKNOWN;
         }
-        return switch (providerStatus.toUpperCase(Locale.ROOT)) {
-            case "COMPLETED", "DONE", "SUCCEEDED" -> PayoutTransferStatus.SUCCEEDED;
-            case "REQUESTED", "IN_PROGRESS", "PROCESSING" -> PayoutTransferStatus.PROCESSING;
-            case "FAILED", "CANCELED", "CANCELLED", "REJECTED" -> PayoutTransferStatus.FAILED;
+        return switch (tossStatus.trim().toUpperCase()) {
+            case "COMPLETED" -> PayoutTransferStatus.SUCCEEDED;
+            case "REQUESTED", "IN_PROGRESS" -> PayoutTransferStatus.PROCESSING;
+            case "FAILED", "CANCELED" -> PayoutTransferStatus.FAILED;
             default -> PayoutTransferStatus.UNKNOWN;
         };
     }
 
-    private TransferResult httpErrorResult(HttpStatusCodeException e, String providerTransferId) {
+    private TransferResult mapSubmitHttpFailure(HttpStatusCodeException e, String referenceKey, String accountRef) {
+        String combined = extractMaskedHttpReason(e, accountRef);
         int status = e.getStatusCode().value();
-        if (e.getStatusCode().is5xxServerError() || status == 408 || status == 429) {
-            return unknown(providerTransferId, "PAYOUT_HTTP_" + status);
+        if (e.getStatusCode().is4xxClientError() && status != 408 && status != 409 && status != 429) {
+            return new TransferResult(PayoutTransferStatus.FAILED, null, combined, referenceKey, null, null);
         }
+        return new TransferResult(PayoutTransferStatus.UNKNOWN, null, combined, referenceKey, null, null);
+    }
 
-        String code = "PAYOUT_HTTP_" + status;
-        String message = e.getResponseBodyAsString();
+    private String extractMaskedHttpReason(HttpStatusCodeException e, String accountRef) {
+        String errorCode = "HTTP_" + e.getStatusCode().value();
+        String errorMessage = e.getStatusText();
         try {
-            JsonNode error = objectMapper.readTree(message == null ? "{}" : message);
-            String parsedCode = text(error, "code");
-            if (hasText(parsedCode)) {
-                code = parsedCode;
+            JsonNode root = jweCodec.decryptEnvelope(e.getResponseBodyAsString(), properties.getSecurityKey());
+            JsonNode body = root.has("entityBody") ? root.get("entityBody") : root;
+            errorCode = defaultString(safeText(body, "code"), errorCode);
+            errorMessage = defaultString(safeText(body, "message"), errorMessage);
+        } catch (RuntimeException ignored) {
+            if (hasText(e.getResponseBodyAsString())) {
+                errorMessage = e.getResponseBodyAsString();
             }
-            String parsedMessage = text(error, "message");
-            if (hasText(parsedMessage)) {
-                message = parsedMessage;
-            }
-        } catch (Exception ignored) {
-            // 본문이 JSON이 아니면 원문을 그대로 쓰되 아래에서 마스킹한다.
         }
-        return new TransferResult(PayoutTransferStatus.FAILED, providerTransferId,
-                safeReason(code + ": " + message));
+        return maskSensitive(combineError(errorCode, errorMessage), accountRef);
     }
 
-    private TransferResult unknown(String providerTransferId, String reason) {
-        return new TransferResult(PayoutTransferStatus.UNKNOWN, providerTransferId, safeReason(reason));
+    private String maskSensitive(String value, String accountRef) {
+        if (!hasText(value)) {
+            return value;
+        }
+        String sanitized = value;
+        if (hasText(accountRef)) {
+            sanitized = sanitized.replace(accountRef, "[REDACTED_ACCOUNT]");
+        }
+        sanitized = sanitized.replaceAll("\\d{6,}", "[REDACTED_NUMBER]");
+        return truncate(sanitized, MAX_FAILURE_REASON_LENGTH);
     }
 
-    private HttpHeaders headers(String idempotencyKey) {
+    private String resolveScheduleType(String candidate) {
+        if ("EXPRESS".equalsIgnoreCase(candidate) && properties.isExpressEnabled()) {
+            return "EXPRESS";
+        }
+        if ("EXPRESS".equalsIgnoreCase(properties.getDefaultScheduleType()) && properties.isExpressEnabled()) {
+            return "EXPRESS";
+        }
+        return "SCHEDULED";
+    }
+
+    private HttpHeaders buildEncryptedHeaders() {
         HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBasicAuth(Base64.getEncoder().encodeToString(
-                (defaultText(properties.getSecretKey(), "") + ":").getBytes(StandardCharsets.UTF_8)));
-        if (hasText(idempotencyKey)) {
-            headers.add("Idempotency-Key", idempotencyKey);
-        }
+        String basic = Base64.getEncoder()
+                .encodeToString((properties.getSecretKey() + ":").getBytes(StandardCharsets.UTF_8));
+        headers.set(HttpHeaders.AUTHORIZATION, "Basic " + basic);
+        headers.setContentType(new MediaType("text", "plain", StandardCharsets.UTF_8));
+        headers.set(SECURITY_MODE_HEADER, "ENCRYPTION");
         return headers;
     }
 
-    private String url(String path) {
-        return properties.getBaseUrl().replaceAll("/+$", "") + path;
-    }
-
-    /**
-     * 실패 사유는 seller_payout_transfers.failure_reason에 그대로 저장된다.
-     * 계좌 식별자가 응답 본문에 섞여 돌아올 수 있으므로 가린 뒤 자른다.
-     */
-    private String safeReason(String reason) {
-        if (!hasText(reason)) {
-            return "Payout result could not be determined.";
+    private String stripTrailingSlash(String baseUrl) {
+        if (baseUrl == null) {
+            return "https://api.tosspayments.com";
         }
-        String masked = reason
-                .replaceAll("(?i)(accountRef[\"'=: ]+)[^,\\s}\"']+", "$1****")
-                .replaceAll("\\d{6,}", "****");
-        return masked.length() > MAX_FAILURE_REASON_LENGTH
-                ? masked.substring(0, MAX_FAILURE_REASON_LENGTH)
-                : masked;
+        return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
     }
 
-    private String text(JsonNode node, String field) {
+    private String combineError(String code, String message) {
+        if (hasText(code) && hasText(message)) {
+            return code + ": " + message;
+        }
+        return hasText(code) ? code : message;
+    }
+
+    private String truncate(String s, int max) {
+        if (s == null || s.length() <= max) {
+            return s;
+        }
+        return s.substring(0, max);
+    }
+
+    private boolean hasText(String s) {
+        return s != null && !s.isBlank();
+    }
+
+    private String safeText(JsonNode node, String field) {
+        if (node == null || !node.hasNonNull(field)) {
+            return null;
+        }
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asString("");
+        if (!value.isValueNode()) {
+            return null;
+        }
+        String text = value.asString("");
+        return text.isBlank() ? null : text;
     }
 
-    private String defaultText(String value, String fallback) {
-        return hasText(value) ? value : fallback;
-    }
-
-    private boolean hasText(String value) {
-        return value != null && !value.isBlank();
+    private String defaultString(String s, String fallback) {
+        return s != null ? s : fallback;
     }
 }

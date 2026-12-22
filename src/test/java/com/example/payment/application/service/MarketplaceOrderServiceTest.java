@@ -102,7 +102,8 @@ class MarketplaceOrderServiceTest {
                 eq("SELLER-1"),
                 eq("MARKETPLACE_ORDER"),
                 any(),
-                eq(new BigDecimal("59000"))
+                eq(new BigDecimal("59000")),
+                eq("CREDIT_CARD")
         );
     }
 

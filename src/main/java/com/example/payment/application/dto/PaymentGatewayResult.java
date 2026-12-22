@@ -28,13 +28,18 @@ public class PaymentGatewayResult {
     private String orderId;
     private BigDecimal balanceAmount;
     private java.util.List<ProviderCancellation> cancellations;
+    private String virtualAccountBank;
+    private String virtualAccountNumber;
+    private LocalDateTime virtualAccountDueDate;
+    private String depositorName;
 
-    public enum Observation { APPROVED, REJECTED, UNKNOWN, REFUNDED, PARTIALLY_REFUNDED }
+    public enum Observation { APPROVED, WAITING_FOR_DEPOSIT, REJECTED, UNKNOWN, REFUNDED, PARTIALLY_REFUNDED }
 
     public Observation observation() {
         if (gatewayStatus == null) return Observation.UNKNOWN;
         return switch (gatewayStatus) {
             case "APPROVED", "COMPLETED" -> success ? Observation.APPROVED : Observation.UNKNOWN;
+            case "WAITING_FOR_DEPOSIT" -> Observation.WAITING_FOR_DEPOSIT;
             case "FAILED" -> Observation.REJECTED;
             case "REFUNDED" -> Observation.REFUNDED;
             case "PARTIALLY_REFUNDED" -> Observation.PARTIALLY_REFUNDED;

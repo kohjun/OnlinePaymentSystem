@@ -135,7 +135,7 @@ stateDiagram-v2
 | 인증 | 역할(CUSTOMER, SELLER, ADMIN)만 있고 API 키가 없음 | `/api/v1/**`와 `/mcp`용 필터 체인을 따로 둠 |
 | 오류 형식 | `ApiExceptionHandler`와 `TossPaymentController`의 형식이 다름 | v1은 `ApiExceptionHandler`의 문제 응답 형식만 사용 |
 
-현재 마켓에서는 결제가 끝난 좌석이 다시 팔리는 문제가 있었고, 선점에 좌석 번호를 저장하도록 고쳤다(V52,
+현재 마켓에서는 결제가 끝난 좌석이 다시 팔리는 문제가 있었고, 선점에 좌석 번호를 저장하도록 고쳤다(V53,
 [결제 복구 ADR](../../adr/payment-recovery.md)). 발급이 끝난 티켓을 분쟁으로 환불하면 좌석이 자동으로 풀리지 않는 규칙은 그대로다.
 v1에서 환불된 좌석을 다시 팔려면 이 규칙을 따로 정해야 한다.
 

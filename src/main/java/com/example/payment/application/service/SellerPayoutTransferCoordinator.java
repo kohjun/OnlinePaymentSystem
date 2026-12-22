@@ -30,6 +30,12 @@ public class SellerPayoutTransferCoordinator {
     private final SellerPayoutRepository payoutRepository;
     private final ObjectProvider<SellerPayoutTransferGateway> gatewayProvider;
     private final PayoutTransferClaimWriter writer;
+    private com.example.payment.domain.repository.SellerProfileRepository sellerProfileRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSellerProfileRepository(com.example.payment.domain.repository.SellerProfileRepository sellerProfileRepository) {
+        this.sellerProfileRepository = sellerProfileRepository;
+    }
 
     public SellerPayoutTransfer transfer(SellerPayout payout) {
         SellerPayoutTransferGateway gateway = gatewayProvider.getIfAvailable();
@@ -61,10 +67,20 @@ public class SellerPayoutTransferCoordinator {
             result = gateway.getStatus(transfer.getProviderTransferId(), idempotencyKey);
         } else {
             try {
+                String providerSellerId = account.getProviderSellerId();
+                if ((providerSellerId == null || providerSellerId.isBlank()) && sellerProfileRepository != null) {
+                    providerSellerId = sellerProfileRepository.findById(payout.getSellerId())
+                            .map(com.example.payment.domain.model.marketplace.SellerProfile::getProviderSellerId)
+                            .orElse(null);
+                }
                 result = gateway.transfer(new SellerPayoutTransferGateway.TransferRequest(
                         payout.getPayoutId(),
                         payout.getSellerId(),
                         account.getAccountRef(),
+                        providerSellerId,
+                        payout.getScheduleType() != null ? payout.getScheduleType().name() : "SCHEDULED",
+                        payout.getScheduledPayoutDate(),
+                        "EverySale 정산 (" + payout.getSourceId() + ")",
                         transfer.getAmount(),
                         transfer.getCurrency(),
                         idempotencyKey
@@ -76,7 +92,8 @@ public class SellerPayoutTransferCoordinator {
         }
 
         SellerPayoutTransfer saved = applyResult(transfer, result);
-        if (saved.getStatus() != PayoutTransferStatus.SUCCEEDED) {
+        if (saved.getStatus() != PayoutTransferStatus.SUCCEEDED
+                && saved.getStatus() != PayoutTransferStatus.PROCESSING) {
             throw new IllegalStateException("Payout transfer did not succeed: " + saved.getStatus());
         }
         return saved;

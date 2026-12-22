@@ -52,6 +52,49 @@ public class TossIntentStateWriter {
     }
 
     @Transactional
+    public TossPaymentIntent recordWaitingForDeposit(
+            String intentId,
+            String paymentKey,
+            String bank,
+            String accountNumber,
+            LocalDateTime dueDate,
+            String depositorName,
+            CompleteReservationResponse response
+    ) {
+        TossPaymentIntent intent = intents.findByIdForUpdate(intentId)
+                .orElseThrow(() -> new IllegalArgumentException("Toss payment intent not found: " + intentId));
+        if ("SUCCESS".equals(intent.getStatus())) {
+            return intent;
+        }
+        intent.setStatus("WAITING_FOR_DEPOSIT");
+        if (paymentKey != null && !paymentKey.isBlank()) {
+            intent.setPaymentKey(paymentKey);
+        }
+        intent.setVirtualAccountBank(bank);
+        intent.setVirtualAccountNumber(accountNumber);
+        intent.setVirtualAccountDueDate(dueDate);
+        intent.setDepositorName(depositorName);
+        if (dueDate != null && (intent.getExpiresAt() == null || dueDate.isAfter(intent.getExpiresAt()))) {
+            intent.setExpiresAt(dueDate);
+            if (intent.getInventoryReservationId() != null) {
+                holds.findById(intent.getInventoryReservationId()).ifPresent(hold -> {
+                    if (hold.getExpiresAt() == null || dueDate.isAfter(hold.getExpiresAt())) {
+                        hold.setExpiresAt(dueDate);
+                        holds.save(hold);
+                    }
+                });
+            }
+        }
+        if (response != null) {
+            try {
+                intent.setResponseBody(mapper.writeValueAsString(response));
+            } catch (Exception ignored) {
+            }
+        }
+        return intents.save(intent);
+    }
+
+    @Transactional
     public void recordResponse(String intentId, CompleteReservationResponse response) {
         var intent = intents.findByIdForUpdate(intentId).orElseThrow();
         if (Set.of("SUCCESS", "FAILED", "CANCELLED", "CANCELED").contains(intent.getStatus()) && intent.getResponseBody() != null) return;

@@ -150,6 +150,12 @@ public class MarketplaceOrder {
     @Column(name = "dispute_resolved_at")
     private LocalDateTime disputeResolvedAt;
 
+    @Column(name = "payment_method", length = 40)
+    private String paymentMethod;
+
+    @Column(name = "auto_confirm_at")
+    private LocalDateTime autoConfirmAt;
+
     @PrePersist
     void onCreate() {
         LocalDateTime now = LocalDateTime.now();

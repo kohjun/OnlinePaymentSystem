@@ -172,7 +172,7 @@ public class TossPaymentsGateway implements PaymentGatewayService {
             return false;
         }
         return switch (paymentMethod.toUpperCase().trim()) {
-            case "CREDIT_CARD", "DEBIT_CARD", "TOSS_PAY", "BANK_TRANSFER", "MOBILE_PAY" -> true;
+            case "CREDIT_CARD", "DEBIT_CARD", "TOSS_PAY", "BANK_TRANSFER", "VIRTUAL_ACCOUNT", "MOBILE_PAY" -> true;
             default -> false;
         };
     }
@@ -189,9 +189,17 @@ public class TossPaymentsGateway implements PaymentGatewayService {
             approvalNumber = text(payment, "lastTransactionKey");
         }
 
+        String mappedStatus = mapStatus(status);
+        JsonNode virtualAccount = payment.path("virtualAccount");
+        String vaBankCode = virtualAccount != null && virtualAccount.isObject() ? text(virtualAccount, "bankCode") : null;
+        String vaNumber = virtualAccount != null && virtualAccount.isObject() ? text(virtualAccount, "accountNumber") : null;
+        String vaDueDate = virtualAccount != null && virtualAccount.isObject() ? text(virtualAccount, "dueDate") : null;
+        String vaCustomer = virtualAccount != null && virtualAccount.isObject() ? text(virtualAccount, "customerName") : null;
+        boolean nonError = approved || "WAITING_FOR_DEPOSIT".equals(mappedStatus);
+
         return PaymentGatewayResult.builder()
                 .success(approved)
-                .gatewayStatus(mapStatus(status))
+                .gatewayStatus(mappedStatus)
                 .transactionId(paymentKey)
                 .orderId(text(payment, "orderId"))
                 .balanceAmount(payment.hasNonNull("balanceAmount") ? payment.get("balanceAmount").decimalValue() : null)
@@ -201,8 +209,12 @@ public class TossPaymentsGateway implements PaymentGatewayService {
                 .currency(text(payment, "currency"))
                 .processedAt(parseTime(text(payment, "approvedAt")))
                 .gatewayName(getGatewayName())
-                .errorCode(approved ? null : status)
-                .errorMessage(approved ? null : "Toss payment status is " + status)
+                .virtualAccountBank(BankCodeRegistry.resolveBankName(vaBankCode, vaBankCode))
+                .virtualAccountNumber(vaNumber)
+                .virtualAccountDueDate(hasText(vaDueDate) ? parseTime(vaDueDate) : null)
+                .depositorName(vaCustomer)
+                .errorCode(nonError ? null : status)
+                .errorMessage(nonError ? null : "Toss payment status is " + status)
                 .build();
     }
 
@@ -220,6 +232,9 @@ public class TossPaymentsGateway implements PaymentGatewayService {
     private String mapStatus(String tossStatus) {
         if ("DONE".equals(tossStatus)) {
             return "APPROVED";
+        }
+        if ("WAITING_FOR_DEPOSIT".equals(tossStatus)) {
+            return "WAITING_FOR_DEPOSIT";
         }
         if ("CANCELED".equals(tossStatus)) {
             return "REFUNDED";

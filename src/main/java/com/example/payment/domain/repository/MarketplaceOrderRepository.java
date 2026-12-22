@@ -31,6 +31,12 @@ public interface MarketplaceOrderRepository extends JpaRepository<MarketplaceOrd
 
     Optional<MarketplaceOrder> findByOrderId(String orderId);
 
+    java.util.List<MarketplaceOrder> findByStatusAndFulfillmentStatusInAndAutoConfirmAtBefore(
+            com.example.payment.domain.model.marketplace.MarketplaceOrderStatus status,
+            java.util.Collection<com.example.payment.domain.model.marketplace.FulfillmentStatus> fulfillmentStatuses,
+            java.time.LocalDateTime cutoff
+    );
+
     Optional<MarketplaceOrder> findByPaymentId(String paymentId);
 
     Optional<MarketplaceOrder> findByWorkflowIdAndCustomerId(String workflowId, String customerId);

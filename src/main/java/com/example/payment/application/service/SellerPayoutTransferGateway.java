@@ -25,10 +25,24 @@ public interface SellerPayoutTransferGateway {
             String payoutId,
             String sellerId,
             String accountRef,
+            String providerSellerId,
+            String scheduleType,
+            java.time.LocalDate payoutDate,
+            String transactionDescription,
             BigDecimal amount,
             String currency,
             String idempotencyKey
     ) {
+        public TransferRequest(
+                String payoutId,
+                String sellerId,
+                String accountRef,
+                BigDecimal amount,
+                String currency,
+                String idempotencyKey
+        ) {
+            this(payoutId, sellerId, accountRef, null, "SCHEDULED", null, null, amount, currency, idempotencyKey);
+        }
     }
 
     // Provider observations are not final ledger decisions; the writer verifies receipt evidence.
