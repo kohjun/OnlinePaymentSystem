@@ -33,7 +33,7 @@ public class SettlementFeePolicyService {
     public FeeBreakdown calculate(BigDecimal grossAmount, String paymentMethod) {
         if (paymentMethod == null || paymentMethod.isBlank()) {
             BigDecimal gross = grossAmount == null ? BigDecimal.ZERO : grossAmount;
-            BigDecimal platformFee = gross.multiply(platformFeeRate).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal platformFee = toWholeWon(gross.multiply(platformFeeRate));
             BigDecimal net = gross.subtract(platformFee);
             return new FeeBreakdown(
                     gross,
@@ -48,7 +48,6 @@ public class SettlementFeePolicyService {
             );
         }
         BigDecimal gross = grossAmount == null ? BigDecimal.ZERO : grossAmount.setScale(2, RoundingMode.HALF_UP);
-        BigDecimal platformFee = gross.multiply(platformFeeRate).setScale(2, RoundingMode.HALF_UP);
 
         String normalized = paymentMethod.trim().toUpperCase();
         BigDecimal pgRate = resolvePgFeeRate(normalized);
@@ -56,10 +55,13 @@ public class SettlementFeePolicyService {
         if ("VIRTUAL_ACCOUNT".equals(normalized)) {
             pgFee = gross.compareTo(VIRTUAL_ACCOUNT_FLAT_FEE) >= 0 ? VIRTUAL_ACCOUNT_FLAT_FEE : gross;
         } else {
-            pgFee = gross.multiply(pgRate).setScale(2, RoundingMode.HALF_UP);
+            pgFee = toWholeWon(gross.multiply(pgRate));
         }
-        BigDecimal feeVat = pgFee.add(platformFee).multiply(VAT_RATE).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal net = gross.subtract(pgFee).subtract(platformFee).subtract(feeVat).max(BigDecimal.ZERO);
+        // 정액 수수료가 붙는 소액 주문도 판매 금액 = 수수료 + 정산액이 되도록 남은 금액까지만 공제한다.
+        BigDecimal platformFee = toWholeWon(gross.multiply(platformFeeRate)).min(gross.subtract(pgFee));
+        BigDecimal feeVat = toWholeWon(pgFee.add(platformFee).multiply(VAT_RATE))
+                .min(gross.subtract(pgFee).subtract(platformFee));
+        BigDecimal net = gross.subtract(pgFee).subtract(platformFee).subtract(feeVat);
         return new FeeBreakdown(
                 gross,
                 normalized,
@@ -71,6 +73,14 @@ public class SettlementFeePolicyService {
                 net,
                 POLICY_VERSION
         );
+    }
+
+    /**
+     * 원화는 소수 단위가 없어 소수점이 남은 정산액은 송금할 수 없다. 수수료 항목마다
+     * 원 단위로 반올림(HALF_UP)하고, 정산액은 판매 금액에서 그 합을 뺀 나머지로 정한다.
+     */
+    private static BigDecimal toWholeWon(BigDecimal amount) {
+        return amount.setScale(0, RoundingMode.HALF_UP).setScale(2);
     }
 
     public BigDecimal resolvePgFeeRate(String normalizedMethod) {
