@@ -13,6 +13,7 @@ import com.example.payment.presentation.dto.request.MarketplaceCheckoutRequest;
 import com.example.payment.presentation.dto.response.CompleteReservationResponse;
 import com.example.payment.presentation.dto.response.MarketplaceOrderResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.PageRequest;
@@ -26,6 +27,7 @@ import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class MarketplaceOrderService {
 
     private final MarketplaceOrderRepository marketplaceOrderRepository;
@@ -633,28 +635,51 @@ public class MarketplaceOrderService {
         return value == null || value.trim().isEmpty() ? null : value.trim();
     }
 
-    @Transactional
+    // 주문마다 별도 트랜잭션으로 확정한다. 한 건이 막혀도 나머지 주문은 확정되어야 한다.
     public int autoConfirmDueOrders(LocalDateTime now) {
         LocalDateTime cutoff = now != null ? now : LocalDateTime.now();
-        List<MarketplaceOrder> dueOrders = marketplaceOrderRepository
-                .findByStatusAndFulfillmentStatusInAndAutoConfirmAtBefore(
-                        MarketplaceOrderStatus.PAID,
-                        List.of(FulfillmentStatus.SHIPPED, FulfillmentStatus.DELIVERED),
-                        cutoff
-                );
+        List<String> dueOrderIds = marketplaceOrderRepository.findAutoConfirmDueOrderIds(
+                MarketplaceOrderStatus.PAID,
+                List.of(FulfillmentStatus.SHIPPED, FulfillmentStatus.DELIVERED),
+                cutoff
+        );
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        transaction.setPropagationBehavior(
+                org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         int confirmed = 0;
-        for (MarketplaceOrder order : dueOrders) {
-            if (order.getBuyerConfirmedAt() != null || order.getDisputedAt() != null) {
-                continue;
+        for (String marketplaceOrderId : dueOrderIds) {
+            try {
+                if (Boolean.TRUE.equals(transaction.execute(tx -> autoConfirmIfStillDue(marketplaceOrderId, cutoff)))) {
+                    confirmed++;
+                }
+            } catch (RuntimeException e) {
+                log.warn("Auto confirmation skipped: marketplaceOrderId={}, reason={}", marketplaceOrderId, e.toString());
             }
-            order.setBuyerConfirmedAt(cutoff);
-            order.setFulfillmentStatus(FulfillmentStatus.DELIVERED);
-            order.setUpdatedAt(cutoff);
-            MarketplaceOrder saved = marketplaceOrderRepository.save(order);
-            sellerPayoutService.markReadyForRelease("MARKETPLACE_ORDER", saved.getMarketplaceOrderId());
-            confirmed++;
         }
         return confirmed;
+    }
+
+    private boolean autoConfirmIfStillDue(String marketplaceOrderId, LocalDateTime cutoff) {
+        MarketplaceOrder order = marketplaceOrderRepository.findByIdForUpdate(marketplaceOrderId).orElse(null);
+        // 목록을 뽑은 뒤 분쟁·환불·구매 확정이 먼저 끝났을 수 있어 잠근 상태에서 다시 확인한다.
+        if (order == null
+                || order.getStatus() != MarketplaceOrderStatus.PAID
+                || (order.getFulfillmentStatus() != FulfillmentStatus.SHIPPED
+                        && order.getFulfillmentStatus() != FulfillmentStatus.DELIVERED)
+                || order.getAutoConfirmAt() == null || !order.getAutoConfirmAt().isBefore(cutoff)
+                || order.getBuyerConfirmedAt() != null
+                || order.getDisputedAt() != null) {
+            return false;
+        }
+        settlementGuard.requireClear(order);
+        order.setFulfillmentStatus(FulfillmentStatus.DELIVERED);
+        if (order.getFulfilledAt() == null) {
+            order.setFulfilledAt(cutoff);
+        }
+        order.setBuyerConfirmedAt(cutoff);
+        sellerPayoutService.markReadyForRelease("MARKETPLACE_ORDER", marketplaceOrderId);
+        marketplaceOrderRepository.save(order);
+        return true;
     }
 
     private void applyPaymentMethod(MarketplaceOrder order,

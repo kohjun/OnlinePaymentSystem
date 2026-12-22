@@ -219,8 +219,8 @@ class RealSettlementFlowTest {
                 .fulfillmentStatus(FulfillmentStatus.SHIPPED)
                 .autoConfirmAt(LocalDateTime.now().minusHours(2))
                 .build();
-        when(orderRepo.findByStatusAndFulfillmentStatusInAndAutoConfirmAtBefore(any(), any(), any()))
-                .thenReturn(List.of(dueOrder));
+        when(orderRepo.findAutoConfirmDueOrderIds(any(), any(), any())).thenReturn(List.of("MORD-DUE-1"));
+        when(orderRepo.findByIdForUpdate("MORD-DUE-1")).thenReturn(Optional.of(dueOrder));
         when(orderRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         AutoConfirmAndSettlementJob job = new AutoConfirmAndSettlementJob(orderService, payoutService);

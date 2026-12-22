@@ -33,7 +33,13 @@ public class AutoConfirmAndSettlementJob {
             initialDelayString = "${app.payout.auto-settlement-initial-delay-ms:30000}"
     )
     public void runSettlementCycle() {
-        int confirmed = marketplaceOrderService.autoConfirmDueOrders(LocalDateTime.now());
+        int confirmed = 0;
+        try {
+            confirmed = marketplaceOrderService.autoConfirmDueOrders(LocalDateTime.now());
+        } catch (RuntimeException e) {
+            // 자동 확정이 실패해도 이미 확정된 정산 건은 이번 주기에 지급한다.
+            log.error("Auto confirmation failed; continuing with due payouts", e);
+        }
         int released = sellerPayoutService.releaseDueScheduledPayouts(LocalDate.now());
         if (confirmed > 0 || released > 0) {
             log.info("Auto settlement cycle finished: autoConfirmedOrders={}, submittedPayouts={}",

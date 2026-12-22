@@ -16,17 +16,26 @@ import com.example.payment.presentation.dto.response.CompleteReservationResponse
 import com.example.payment.presentation.dto.response.MarketplaceOrderResponse;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -36,13 +45,15 @@ class MarketplaceOrderServiceTest {
     private final SellerPayoutService sellerPayoutService = mock(SellerPayoutService.class);
     private final PaymentProcessingService paymentProcessingService = mock(PaymentProcessingService.class);
     private final MarketplaceNotificationService notificationService = mock(MarketplaceNotificationService.class);
+    private final CommerceSettlementGuard settlementGuard = mock(CommerceSettlementGuard.class);
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final MarketplaceOrderService service = new MarketplaceOrderService(
             repository,
             sellerPayoutService,
             paymentProcessingService,
             notificationService,
-            mock(CommerceSettlementGuard.class),
-            mock(org.springframework.transaction.PlatformTransactionManager.class),
+            settlementGuard,
+            transactionManager,
             mock(com.example.payment.domain.repository.MarketplaceOrderCancellationRepository.class),
             mock(com.example.payment.domain.repository.OrderRecordRepository.class),
             mock(InventoryRestorationService.class)
@@ -455,6 +466,69 @@ class MarketplaceOrderServiceTest {
         assertEquals(MarketplaceOrderStatus.PARTIALLY_REFUNDED, response.getStatus());
         assertEquals("Provider partial refund received; operations review required.", response.getDisputeReason());
         verify(sellerPayoutService).applyProviderRefundStatus("MARKETPLACE_ORDER", "MORD-1", true);
+    }
+
+    @Test
+    void autoConfirmationSkipsAnOrderThatChangedAfterTheDueListWasRead() {
+        LocalDateTime now = LocalDateTime.now();
+        MarketplaceOrder disputed = dueOrder("MORD-DISPUTED", now);
+        disputed.setDisputedAt(now);
+        MarketplaceOrder refunded = dueOrder("MORD-REFUNDED", now);
+        refunded.setStatus(MarketplaceOrderStatus.REFUNDED);
+        MarketplaceOrder confirmed = dueOrder("MORD-CONFIRMED", now);
+        confirmed.setBuyerConfirmedAt(now.minusMinutes(1));
+        MarketplaceOrder cancelled = dueOrder("MORD-CANCELLED", now);
+        cancelled.setFulfillmentStatus(FulfillmentStatus.CANCELLED);
+        MarketplaceOrder postponed = dueOrder("MORD-POSTPONED", now);
+        postponed.setAutoConfirmAt(now.plusDays(1));
+        due("MORD-DISPUTED", "MORD-REFUNDED", "MORD-CONFIRMED", "MORD-CANCELLED", "MORD-POSTPONED", "MORD-GONE");
+
+        assertEquals(0, service.autoConfirmDueOrders(now));
+
+        verify(sellerPayoutService, never()).markReadyForRelease(any(), any());
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void oneBlockedOrderIsRolledBackAloneAndDoesNotStopTheOthers() {
+        LocalDateTime now = LocalDateTime.now();
+        MarketplaceOrder refundPending = dueOrder("MORD-REFUND", now);
+        MarketplaceOrder payoutDisputed = dueOrder("MORD-PAYOUT", now);
+        MarketplaceOrder clear = dueOrder("MORD-CLEAR", now);
+        due("MORD-REFUND", "MORD-PAYOUT", "MORD-CLEAR");
+        doThrow(new CommerceSettlementBlockedException()).when(settlementGuard).requireClear(refundPending);
+        when(sellerPayoutService.markReadyForRelease("MARKETPLACE_ORDER", "MORD-PAYOUT"))
+                .thenThrow(new IllegalArgumentException("Payout cannot be marked ready from status DISPUTED"));
+
+        assertEquals(1, service.autoConfirmDueOrders(now));
+
+        assertNull(refundPending.getBuyerConfirmedAt());
+        verify(sellerPayoutService, never()).markReadyForRelease("MARKETPLACE_ORDER", "MORD-REFUND");
+        verify(repository, never()).save(payoutDisputed);
+        assertEquals(now, clear.getBuyerConfirmedAt());
+        assertEquals(FulfillmentStatus.DELIVERED, clear.getFulfillmentStatus());
+        verify(repository).save(clear);
+        // 주문마다 트랜잭션이 따로 열리고, 막힌 두 건만 롤백된다.
+        verify(transactionManager, times(3)).getTransaction(argThat(definition ->
+                definition.getPropagationBehavior() == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        verify(transactionManager, times(2)).rollback(any());
+        verify(transactionManager).commit(any());
+        InOrder locks = inOrder(repository, sellerPayoutService);
+        locks.verify(repository).findByIdForUpdate("MORD-CLEAR");
+        locks.verify(sellerPayoutService).markReadyForRelease("MARKETPLACE_ORDER", "MORD-CLEAR");
+    }
+
+    private MarketplaceOrder dueOrder(String orderId, LocalDateTime now) {
+        MarketplaceOrder order = paidOrder();
+        order.setMarketplaceOrderId(orderId);
+        order.setFulfillmentStatus(FulfillmentStatus.SHIPPED);
+        order.setAutoConfirmAt(now.minusHours(1));
+        when(repository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        return order;
+    }
+
+    private void due(String... orderIds) {
+        when(repository.findAutoConfirmDueOrderIds(any(), any(), any())).thenReturn(List.of(orderIds));
     }
 
     private SaleEvent event(SaleType saleType) {
