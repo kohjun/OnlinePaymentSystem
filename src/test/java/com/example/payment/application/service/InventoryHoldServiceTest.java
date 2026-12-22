@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -40,9 +41,10 @@ class InventoryHoldServiceTest {
     private final InventoryRepository inventories = mock(InventoryRepository.class);
     private final InventoryReservationRecordRepository reservations = mock(InventoryReservationRecordRepository.class);
     private final InventorySyncIssueService issues = mock(InventorySyncIssueService.class);
+    private final InventoryReleasePolicy releasePolicy = mock(InventoryReleasePolicy.class);
     private final List<Runnable> handedOff = new ArrayList<>();
     private final InventoryHoldService holds = new InventoryHoldService(resources, inventories, reservations, issues,
-            mock(InventoryReleasePolicy.class), mock(InventorySyncIssueRepository.class),
+            releasePolicy, mock(InventorySyncIssueRepository.class),
             mock(ReservationAuthorizationFence.class), handedOff::add);
 
     @BeforeEach
@@ -119,6 +121,46 @@ class InventoryHoldServiceTest {
 
         verify(resources).releaseResource(KEY, 1, "HOLD-1");
         verifyNoInteractions(issues);
+    }
+
+    @ParameterizedTest(name = "redis return fails={0}")
+    @ValueSource(booleans = {false, true})
+    void databaseShortageReturnsTheRedisQuantityEvenWhenTheCallerCommits(boolean returnFails) {
+        when(resources.reserveResource(any(), anyInt(), any(), any())).thenReturn(true);
+        when(inventories.findByIdForUpdate("PROD-1")).thenReturn(Optional.of(Inventory.builder()
+                .productId("PROD-1").totalQuantity(1).availableQuantity(0).reservedQuantity(0).build()));
+        var redisDown = new ResourceReservationInfrastructureException("redis down");
+        if (returnFails) {
+            when(resources.releaseResource(KEY, 1, "HOLD-1")).thenThrow(redisDown);
+        }
+
+        assertThrows(InventoryHoldService.InsufficientInventoryException.class, this::hold);
+        complete(TransactionSynchronization.STATUS_COMMITTED);
+
+        verify(resources).releaseResource(KEY, 1, "HOLD-1");
+        verify(inventories, never()).saveAndFlush(any());
+        if (returnFails) {
+            verify(issues).record("HOLD-1", "PROD-1", 1, "ROLLBACK_RELEASE_REQUIRED", redisDown);
+        } else {
+            verifyNoInteractions(issues);
+        }
+    }
+
+    @Test
+    void unresolvedPaymentKeepsTheOfferAndItsStock() {
+        InventoryReservationRecord paying = InventoryReservationRecord.builder()
+                .reservationId("RES-PAYING").productId("PROD-1").customerId("CUST-1").quantity(1)
+                .status("RESERVED").build();
+        when(reservations.findByIdForUpdate("RES-PAYING")).thenReturn(Optional.of(paying));
+        when(releasePolicy.mayRelease(paying)).thenReturn(false);
+
+        assertFalse(holds.mayExpireOffer("RES-PAYING"));
+        assertThrows(IllegalStateException.class, () -> holds.handOver("RES-PAYING", "RES-2", "CUST-2",
+                LocalDateTime.now().plusMinutes(30), "AUCTION_WINNER", "AUCTION_SETTLEMENT", "AUCTSET-2"));
+
+        assertEquals("RESERVED", paying.getStatus());
+        verify(reservations, never()).saveAndFlush(any());
+        verifyNoInteractions(resources);
     }
 
     private void redisDoesNotAnswer() {

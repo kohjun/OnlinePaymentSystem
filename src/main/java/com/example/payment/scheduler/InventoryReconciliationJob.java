@@ -36,7 +36,8 @@ public class InventoryReconciliationJob {
 
     private static final int MAX_ATTEMPTS = 20;
     private static final Set<String> REDIS_ISSUE_TYPES = Set.of("RESERVE_RELEASE_REQUIRED",
-            "ROLLBACK_RELEASE_REQUIRED", "RELEASE_REDIS_REQUIRED", "RESTORE_REDIS_REQUIRED");
+            "ROLLBACK_RELEASE_REQUIRED", "RELEASE_REDIS_REQUIRED", "RESTORE_REDIS_REQUIRED",
+            "HAND_OVER_REDIS_REQUIRED");
     private static final Set<String> REDIS_RELEASE_TYPES = Set.of(
             "RESERVE_RELEASE_REQUIRED", "ROLLBACK_RELEASE_REQUIRED", "RELEASE_REDIS_REQUIRED");
     private static final Set<String> LIVE_RESERVATION_STATUSES = Set.of("RESERVED", "CONFIRMED");
@@ -114,6 +115,10 @@ public class InventoryReconciliationJob {
                             issue.getQuantity(),
                             issue.getReservationId()
                     );
+                    resolveIssue(issue.getIssueId());
+                } else if ("HAND_OVER_REDIS_REQUIRED".equals(issue.getIssueType())) {
+                    resourceReservationService.handOverResource("inventory:" + issue.getProductId(),
+                            issue.getQuantity(), issue.getReplacedReservationId(), issue.getReservationId());
                     resolveIssue(issue.getIssueId());
                 } else {
                     if ("RESTORE_REDIS_REQUIRED".equals(issue.getIssueType())) {

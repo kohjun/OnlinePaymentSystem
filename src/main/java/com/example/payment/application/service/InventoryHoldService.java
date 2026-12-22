@@ -96,20 +96,8 @@ public class InventoryHoldService {
         inventoryRepository.saveAndFlush(inventory);
 
         try {
-            InventoryReservationRecord reservation = reservationRepository.saveAndFlush(InventoryReservationRecord.builder()
-                    .reservationId(reservationId)
-                    .productId(productId)
-                    .customerId(customerId)
-                    .quantity(quantity)
-                    .status("RESERVED")
-                    .authorizationState("NOT_STARTED")
-                    .origin(origin)
-                    .sourceType(sourceType)
-                    .sourceId(sourceId)
-                    .seatId(seatId)
-                    .expiresAt(expiresAt)
-                    .createdAt(LocalDateTime.now())
-                    .build());
+            InventoryReservationRecord reservation = reservationRepository.saveAndFlush(newReservation(reservationId,
+                    productId, customerId, quantity, expiresAt, origin, sourceType, sourceId, seatId));
             progress.set(HoldProgress.HELD);
             return reservation;
         } catch (DataIntegrityViolationException failure) {
@@ -117,6 +105,94 @@ public class InventoryHoldService {
                 throw new SeatAlreadyReservedException(seatId, failure);
             }
             throw failure;
+        }
+    }
+
+    private InventoryReservationRecord newReservation(String reservationId, String productId, String customerId,
+                                                      int quantity, LocalDateTime expiresAt, String origin,
+                                                      String sourceType, String sourceId, String seatId) {
+        return InventoryReservationRecord.builder()
+                .reservationId(reservationId)
+                .productId(productId)
+                .customerId(customerId)
+                .quantity(quantity)
+                .status("RESERVED")
+                .authorizationState("NOT_STARTED")
+                .origin(origin)
+                .sourceType(sourceType)
+                .sourceId(sourceId)
+                .seatId(seatId)
+                .expiresAt(expiresAt)
+                .createdAt(LocalDateTime.now())
+                .build();
+    }
+
+    /**
+     * 만료된 낙찰 예약이 쥔 재고를 다음 순위의 새 예약으로 넘긴다.
+     *
+     * 풀었다가 다시 잡으면 안 된다. Redis 반환은 커밋 뒤에만 하므로 같은 트랜잭션의 {@link #hold}에는 늘 품절로
+     * 보인다. 수량은 그대로 두고 예약의 주인만 바꾸고, Redis에도 커밋 뒤에 한 번에 옮긴다.
+     *
+     * @throws InsufficientInventoryException 만료 정리 작업이 먼저 푼 재고가 이미 팔려 넘길 것이 없을 때.
+     *                                        바깥 트랜잭션은 계속 커밋할 수 있다.
+     */
+    @Transactional(noRollbackFor = InsufficientInventoryException.class)
+    public InventoryReservationRecord handOver(String expiredReservationId, String reservationId,
+                                               String customerId, LocalDateTime expiresAt, String origin,
+                                               String sourceType, String sourceId) {
+        InventoryReservationRecord expired = reservationRepository.findByIdForUpdate(expiredReservationId)
+                .orElseThrow(() -> new IllegalStateException("INVENTORY_HOLD_NOT_FOUND: " + expiredReservationId));
+        if (!mayExpireOffer(expired)) {
+            throw new IllegalStateException("INVENTORY_HOLD_NOT_EXPIRABLE: " + expiredReservationId);
+        }
+        String productId = expired.getProductId();
+        int quantity = expired.getQuantity();
+        if (!"RESERVED".equals(expired.getStatus())) {
+            return holdReleasedStock(reservationId, productId, customerId, quantity, expiresAt,
+                    origin, sourceType, sourceId);
+        }
+
+        expired.setStatus("EXPIRED");
+        reservationRepository.saveAndFlush(expired);
+        InventoryReservationRecord successor = reservationRepository.saveAndFlush(newReservation(reservationId,
+                productId, customerId, quantity, expiresAt, origin, sourceType, sourceId, null));
+        // 커밋 뒤 Redis 반영이 실패해도 재조정 작업이 이어서 처리하도록 같은 트랜잭션에 남긴다.
+        syncIssues.save(com.example.payment.domain.entity.InventorySyncIssue.builder()
+                .issueId("HAND-OVER-" + java.util.UUID.nameUUIDFromBytes(
+                        reservationId.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .reservationId(reservationId).replacedReservationId(expiredReservationId)
+                .productId(productId).quantity(quantity)
+                .issueType("HAND_OVER_REDIS_REQUIRED").status("PENDING").attemptCount(0).build());
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() {
+                    try {
+                        resourceReservationService.handOverResource(inventoryKey(productId), quantity,
+                                expiredReservationId, reservationId);
+                    } catch (RuntimeException failure) {
+                        log.warn("Redis hand-over queued: from={}, to={}", expiredReservationId, reservationId);
+                    }
+                }
+            });
+        }
+        return successor;
+    }
+
+    /**
+     * 만료 정리 작업이 먼저 풀어 둔 재고는 이미 판매 가능 수량이라 다른 구매자와 경쟁해서 다시 잡는다.
+     * DB에는 있는데 Redis만 모자라면 반영이 늦은 것일 뿐 품절이 아니므로, 롤백시켜 다음 주기에 다시 시도하게 한다.
+     */
+    private InventoryReservationRecord holdReleasedStock(String reservationId, String productId, String customerId,
+                                                         int quantity, LocalDateTime expiresAt, String origin,
+                                                         String sourceType, String sourceId) {
+        try {
+            return hold(reservationId, productId, customerId, quantity, expiresAt, origin, sourceType, sourceId);
+        } catch (InsufficientInventoryException shortage) {
+            Inventory inventory = inventoryRepository.findById(productId).orElseThrow();
+            if (inventory.getAvailableQuantity() >= quantity) {
+                throw new IllegalStateException("INVENTORY_REDIS_PROJECTION_PENDING: " + productId, shortage);
+            }
+            throw shortage;
         }
     }
 
@@ -182,22 +258,33 @@ public class InventoryHoldService {
         return releaseLocked(reservation, terminalStatus);
     }
 
+    /**
+     * 낙찰 제안을 만료시켜도 되는지 본다. 예약 행을 잠그므로 true이면 이 트랜잭션이 끝날 때까지 결제가 시작되지 않는다.
+     */
     @Transactional
-    public boolean releaseForOfferExpiry(String reservationId) {
+    public boolean mayExpireOffer(String reservationId) {
         if (reservationId == null || reservationId.isBlank()) {
             return false;
         }
-        InventoryReservationRecord reservation = reservationRepository.findByIdForUpdate(reservationId).orElse(null);
-        if (reservation == null || "CONFIRMED".equals(reservation.getStatus())) {
+        return reservationRepository.findByIdForUpdate(reservationId).map(this::mayExpireOffer).orElse(false);
+    }
+
+    private boolean mayExpireOffer(InventoryReservationRecord reservation) {
+        return switch (reservation.getStatus()) {
+            case "RESERVED" -> releasePolicy.mayRelease(reservation);
+            case "EXPIRED", "CANCELLED" -> true;
+            default -> false;
+        };
+    }
+
+    /** 넘겨받을 다음 순위가 없을 때 만료된 낙찰 재고를 판매 가능 수량으로 돌려놓는다. */
+    @Transactional
+    public boolean releaseForOfferExpiry(String reservationId) {
+        if (!mayExpireOffer(reservationId)) {
             return false;
         }
-        if (!"RESERVED".equals(reservation.getStatus())) {
-            return "EXPIRED".equals(reservation.getStatus()) || "CANCELLED".equals(reservation.getStatus());
-        }
-        if (!releasePolicy.mayRelease(reservation)) {
-            return false;
-        }
-        return releaseLocked(reservation, "EXPIRED");
+        InventoryReservationRecord reservation = reservationRepository.findByIdForUpdate(reservationId).orElseThrow();
+        return !"RESERVED".equals(reservation.getStatus()) || releaseLocked(reservation, "EXPIRED");
     }
 
     @Transactional
