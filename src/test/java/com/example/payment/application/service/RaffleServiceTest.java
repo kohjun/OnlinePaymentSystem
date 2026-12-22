@@ -192,7 +192,8 @@ class RaffleServiceTest {
                     .createdAt(now.minusHours(1))
                     .checkoutExpiresAt(now.minusMinutes(1))
                     .build()));
-            when(inventoryHoldService.releaseForOfferExpiry("RES-" + index)).thenReturn(true);
+            when(winnerRepository.findSaleEventId("WIN-" + index)).thenReturn(Optional.of("EVT-RAFFLE"));
+            when(inventoryHoldService.mayExpireOffer("RES-" + index)).thenReturn(true);
         }
 
         assertTrue(service.expireWinnerOffer("WIN-1", now));
