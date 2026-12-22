@@ -25,6 +25,7 @@ public class ResourceReservationService {
     private final DefaultRedisScript<String> reserveScript;
     private final DefaultRedisScript<String> cancelScript;
     private final DefaultRedisScript<String> confirmScript;
+    private final DefaultRedisScript<String> handOverScript;
     private static final DefaultRedisScript<String> RESTORE_CONFIRMED_SCRIPT = new DefaultRedisScript<>("""
             local quantity = tonumber(ARGV[1])
             local operationTtl = tonumber(ARGV[2])
@@ -188,6 +189,35 @@ public class ResourceReservationService {
                 throw infrastructureException;
             }
             throw new ResourceReservationInfrastructureException("Redis reservation confirmation failed: " + resourceKey, e);
+        }
+    }
+
+    /**
+     * 예약이 쥔 수량을 다른 예약으로 옮긴다. 가용·예약 수량은 바뀌지 않아 그 사이 다른 구매자가 끼어들 수 없다.
+     */
+    public boolean handOverResource(String resourceKey, int quantity, String fromReservationId, String toReservationId) {
+        try {
+            Map<String, Object> result = readScriptResult(redisTemplate.execute(
+                    handOverScript,
+                    SCRIPT_SERIALIZER,
+                    SCRIPT_SERIALIZER,
+                    Collections.singletonList(resourceKey),
+                    String.valueOf(quantity),
+                    fromReservationId,
+                    toReservationId,
+                    String.valueOf(System.currentTimeMillis())
+            ));
+            if (!"SUCCESS".equals(result.get("status"))) {
+                throw infrastructureFailure("Hand-over script failed", resourceKey, result);
+            }
+            log.info("Resource handed over: key={}, quantity={}, from={}, to={}",
+                    resourceKey, quantity, fromReservationId, toReservationId);
+            return true;
+        } catch (ResourceReservationInfrastructureException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new ResourceReservationInfrastructureException(
+                    "Redis reservation hand-over failed: " + resourceKey, failure);
         }
     }
 

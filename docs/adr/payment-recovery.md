@@ -35,6 +35,8 @@ On pre-payment workflow failure, the same reservation lock permits only NOT_STAR
 
 Cancellation completion commits core order, marketplace order, payout, cancellation ledger, inventory movement and Redis synchronization issue in one DB transaction. Redis projection occurs after commit and is retried idempotently. A late failed observation cannot overwrite completed cancellation. Shipment-completed and digitally fulfilled orders are not automatically restocked.
 
+When an unpaid auction or raffle winner offer expires, the unit moves to the next candidate without passing through available stock. The expired reservation, the successor reservation, both offers and a HAND_OVER_REDIS_REQUIRED sync issue (V52) commit together, and the counters do not change. Redis moves the reservation key after commit in one script, retried idempotently by reconciliation. If the expiry cleanup already released the unit, the successor competes for it as a normal hold: a database shortage expires the offer without a successor, while a shortage seen only in Redis rolls back and is retried.
+
 Successful cancellation completion clears the prior failure reason in the same transaction. Recovery from UNKNOWN/FAILED and duplicate or late observations must not leave a completed order displaying an unresolved refund warning or repeat payout/inventory finalization.
 
 Fulfillment, purchase confirmation, cancellation and new payout claims use the marketplace order lock. The payout transfer is claimed before provider IO. A transfer already in flight that succeeds after refund blocking is marked RECOVERY_REQUIRED, not silently restored to normal released status.

@@ -76,6 +76,10 @@ public class InventoryReconciliationJob {
                             issue.getReservationId()
                     );
                     resolveIssue(issue.getIssueId());
+                } else if ("HAND_OVER_REDIS_REQUIRED".equals(issue.getIssueType())) {
+                    resourceReservationService.handOverResource("inventory:" + issue.getProductId(),
+                            issue.getQuantity(), issue.getReplacedReservationId(), issue.getReservationId());
+                    resolveIssue(issue.getIssueId());
                 } else {
                     if ("RESTORE_REDIS_REQUIRED".equals(issue.getIssueType())) {
                         resourceReservationService.restoreConfirmedResource("inventory:" + issue.getProductId(),

@@ -28,6 +28,10 @@ public class InventorySyncIssue {
     @Column(name = "reservation_id", nullable = false, length = 100)
     private String reservationId;
 
+    /** HAND_OVER_REDIS_REQUIRED에서 수량을 넘겨준 예약. 다른 유형에서는 비어 있다. */
+    @Column(name = "replaced_reservation_id", length = 100)
+    private String replacedReservationId;
+
     @Column(name = "product_id", nullable = false, length = 100)
     private String productId;
 
