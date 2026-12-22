@@ -7,10 +7,14 @@ import com.example.payment.domain.repository.InventorySyncIssueRepository;
 import com.example.payment.domain.entity.InventoryReservationRecord;
 import com.example.payment.domain.entity.InventorySyncIssue;
 import com.example.payment.application.service.InventorySyncIssueService;
+import com.example.payment.infrastructure.util.ResourceReservationInfrastructureException;
+import com.example.payment.infrastructure.util.ResourceReservationRejectedException;
 import com.example.payment.infrastructure.util.ResourceReservationService;
+import com.example.payment.infrastructure.util.ResourceReservationUnreachableException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -22,12 +26,17 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
 @ConditionalOnProperty(name = "app.inventory.reconciliation.enabled", havingValue = "true")
 public class InventoryReconciliationJob {
+
+    private static final int MAX_ATTEMPTS = 20;
+    private static final Set<String> REDIS_ISSUE_TYPES = Set.of("RESERVE_RELEASE_REQUIRED",
+            "ROLLBACK_RELEASE_REQUIRED", "RELEASE_REDIS_REQUIRED", "RESTORE_REDIS_REQUIRED");
 
     private final InventoryRepository inventoryRepository;
     private final ResourceReservationService resourceReservationService;
@@ -62,13 +71,32 @@ public class InventoryReconciliationJob {
         }
     }
 
+    /**
+     * Redis 장애 동안 Redis 반환은 끝없이 재시도되므로 DB 복구와 몫을 나눈다. 각 몫은 마지막 시도가 오래된
+     * 순으로 처리한다. 만든 순서로 고르면 계속 실패하는 행이 매번 앞자리를 차지해 뒤의 행이 차례를 얻지 못한다.
+     */
     private void reconcileSyncIssues() {
-        List<InventorySyncIssue> issues = inventorySyncIssueRepository
-                .findByStatusOrderByCreatedAtAsc("PENDING", PageRequest.of(0, 50));
+        PageRequest batch = PageRequest.of(0, 50);
+        retrySyncIssues(inventorySyncIssueRepository
+                .findByStatusAndIssueTypeNotInOrderByUpdatedAtAsc("PENDING", REDIS_ISSUE_TYPES, batch));
+        retrySyncIssues(inventorySyncIssueRepository
+                .findByStatusAndIssueTypeInOrderByUpdatedAtAsc("PENDING", REDIS_ISSUE_TYPES, batch));
+    }
+
+    private void retrySyncIssues(List<InventorySyncIssue> issues) {
         for (InventorySyncIssue issue : issues) {
             try {
-                if ("RESERVE_RELEASE_REQUIRED".equals(issue.getIssueType())
-                        || "ROLLBACK_RELEASE_REQUIRED".equals(issue.getIssueType())
+                if ("ROLLBACK_RELEASE_REQUIRED".equals(issue.getIssueType())) {
+                    // 선점이 실행되지 않았는데 남은 기록일 수 있다. Redis에 예약이 없으면 돌려줄 수량도 없으므로 끝난 것으로 본다.
+                    if (!resourceReservationService.releaseUncertainResource(
+                            "inventory:" + issue.getProductId(),
+                            issue.getQuantity(),
+                            issue.getReservationId())) {
+                        log.info("Rolled back hold had no Redis reservation: issueId={}, reservationId={}",
+                                issue.getIssueId(), issue.getReservationId());
+                    }
+                    resolveIssue(issue.getIssueId());
+                } else if ("RESERVE_RELEASE_REQUIRED".equals(issue.getIssueType())
                         || "RELEASE_REDIS_REQUIRED".equals(issue.getIssueType())) {
                     resourceReservationService.releaseResource(
                             "inventory:" + issue.getProductId(),
@@ -89,6 +117,10 @@ public class InventoryReconciliationJob {
                 markIssueAttemptFailed(issue.getIssueId(), failure);
                 log.warn("Inventory synchronization issue retry failed: issueId={}, type={}",
                         issue.getIssueId(), issue.getIssueType(), failure);
+                if (failure instanceof ResourceReservationUnreachableException) {
+                    // 나머지도 제한 시간만 채우고 실패하면서 스케줄러 스레드를 붙잡으므로 다음 주기로 미룬다.
+                    return;
+                }
             }
         }
     }
@@ -147,14 +179,32 @@ public class InventoryReconciliationJob {
     }
 
     private void markIssueAttemptFailed(String issueId, RuntimeException failure) {
+        boolean counted = countsTowardGivingUp(failure);
         new TransactionTemplate(transactionManager).executeWithoutResult(status ->
                 inventorySyncIssueRepository.findById(issueId).ifPresent(issue -> {
-                    int attempts = issue.getAttemptCount() + 1;
-                    issue.setAttemptCount(attempts);
-                    issue.setStatus(attempts >= 20 ? "FAILED" : "PENDING");
-                    issue.setFailureReason(failure.getMessage());
+                    if (counted) {
+                        issue.setAttemptCount(issue.getAttemptCount() + 1);
+                    }
+                    issue.setStatus(counted && issue.getAttemptCount() >= MAX_ATTEMPTS ? "FAILED" : "PENDING");
+                    issue.setFailureReason(describe(failure));
+                    // 달라진 값이 없어도 시도한 시각을 남겨야 다음 주기에 다른 행이 먼저 처리된다.
+                    issue.setUpdatedAt(LocalDateTime.now());
                     inventorySyncIssueRepository.save(issue);
                 }));
+    }
+
+    /**
+     * Redis 스크립트의 답을 받지 못한 실패는 세지 않는다. DB 반환은 이미 커밋됐으므로 여기서 포기하면
+     * Redis 수량이 모자란 채 남는다. 스크립트가 돌려준 확정 오류와 DB 복구 실패만 센다.
+     */
+    private boolean countsTowardGivingUp(RuntimeException failure) {
+        return failure instanceof ResourceReservationRejectedException
+                || !(failure instanceof ResourceReservationInfrastructureException);
+    }
+
+    private String describe(RuntimeException failure) {
+        Throwable cause = NestedExceptionUtils.getMostSpecificCause(failure);
+        return cause == failure ? failure.getMessage() : failure.getMessage() + ": " + cause.getMessage();
     }
 
     private void releaseSeatLock(InventoryReservationRecord reservation) {
@@ -163,10 +213,6 @@ public class InventoryReconciliationJob {
         if (currentOwner != null && currentOwner.toString().equals(reservation.getCustomerId())) {
             redisTemplate.delete(seatLockKey);
         }
-    }
-
-    private boolean isMissingReservationMetadata(RuntimeException failure) {
-        return failure.getMessage() != null && failure.getMessage().contains("RESERVATION_NOT_FOUND");
     }
 
     public List<InventoryMismatch> findMismatches() {
