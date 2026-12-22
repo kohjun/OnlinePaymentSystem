@@ -7,6 +7,8 @@ import io.temporal.common.RetryOptions;
 import io.temporal.workflow.Workflow;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 public class CompleteReservationWorkflowImpl implements CompleteReservationWorkflow {
@@ -15,6 +17,9 @@ public class CompleteReservationWorkflowImpl implements CompleteReservationWorkf
     // 타이머 길이만 바꾸는 변경은 재생 결정성에 영향이 없어 실행 중인 워크플로도
     // 새 간격을 따른다. 명령 순서를 바꿀 때는 CompleteReservationWorkflowReplayTest가 막는다.
     private static final int[] MANUAL_REVIEW_DELAY_SECONDS = {900, 1800, 3600, 7200};
+    // 입금은 며칠 걸릴 수 있어 수동 검토로 넘기지 않는다. 웹훅이 신호를 보내므로 조회는 웹훅을 놓쳤을 때만 필요하다.
+    private static final int[] DEPOSIT_DELAY_SECONDS = {60, 120, 300, 600};
+    private static final int LONG_DEPOSIT_DELAY_SECONDS = 3600;
     private final CompleteReservationActivities activities = Workflow.newActivityStub(
             CompleteReservationActivities.class, ActivityOptions.newBuilder()
                     .setStartToCloseTimeout(Duration.ofSeconds(30))
@@ -27,6 +32,7 @@ public class CompleteReservationWorkflowImpl implements CompleteReservationWorkf
     private int polls;
     private int manualPolls;
     private int manualRetryAfterSeconds = MANUAL_REVIEW_DELAY_SECONDS[0];
+    private boolean recheckRequested;
 
     @Override
     public CompleteReservationResponse process(CompleteReservationRequest request) {
@@ -87,10 +93,20 @@ public class CompleteReservationWorkflowImpl implements CompleteReservationWorkf
 
     private ReservationWorkflowStepResult awaitPayment(ReservationWorkflowStepResult payment) {
         resetWait();
+        boolean issued = false;
         while (payment == null || (!payment.isSuccess() && !java.util.Set.of(
                 "FAILED", "REFUNDED", "PARTIALLY_REFUNDED", "REFUND_UNKNOWN", "REFUND_FAILED").contains(
                 java.util.Objects.toString(payment.getStatus(), "")))) {
-            waitForRecovery("PAYMENT_RECONCILING");
+            boolean waitingForDeposit = payment != null && "WAITING_FOR_DEPOSIT".equals(payment.getStatus());
+            if (waitingForDeposit != issued) {
+                resetWait();
+                issued = waitingForDeposit;
+            }
+            if (waitingForDeposit) {
+                waitForDeposit(payment.getExpiresAt());
+            } else {
+                waitForRecovery("PAYMENT_RECONCILING");
+            }
             try {
                 payment = activities.verifyPaymentStatus(command);
             } catch (Exception failure) {
@@ -154,8 +170,30 @@ public class CompleteReservationWorkflowImpl implements CompleteReservationWorkf
         } else {
             seconds = new long[]{5, 15, 30, 60}[Math.min(polls++, 3)];
         }
-        Workflow.sleep(Duration.ofSeconds(seconds));
+        waitForRecheck(seconds);
     }
+
+    /** 입금 기한이 되면 웹훅이 없어도 깨어나 계좌를 닫는다. */
+    private void waitForDeposit(LocalDateTime deadline) {
+        phase = "WAITING_FOR_DEPOSIT";
+        long now = Workflow.currentTimeMillis();
+        long seconds = now - waitingSince >= Duration.ofHours(24).toMillis()
+                ? LONG_DEPOSIT_DELAY_SECONDS
+                : DEPOSIT_DELAY_SECONDS[Math.min(polls++, DEPOSIT_DELAY_SECONDS.length - 1)];
+        if (deadline != null) {
+            long remaining = (deadline.toInstant(ZoneOffset.UTC).toEpochMilli() - now) / 1000 + 1;
+            seconds = Math.max(1, Math.min(seconds, remaining));
+        }
+        waitForRecheck(seconds);
+    }
+
+    private void waitForRecheck(long seconds) {
+        Workflow.await(Duration.ofSeconds(seconds), () -> recheckRequested);
+        recheckRequested = false;
+    }
+
+    @Override
+    public void recheckPayment() { recheckRequested = true; }
 
     @Override
     public CompleteReservationResponse getResult() {

@@ -144,7 +144,18 @@ tasks.register('integrationTest', Test) {
             'noAuthorizationProofReleasesFailedCheckoutAtomically',
             'winnerCheckoutCompletesThroughTemporalTossAndPayoutLedger',
             'paidTicketSeatIsNeverSoldTwiceThroughTemporalCheckout',
-            'refundedTicketCheckoutReopensItsSeat'
+            'refundedTicketCheckoutReopensItsSeat',
+            'accountIsIssuedAfterTheAuthorizationRecordAndTheDepositWebhookCreatesTheOrder',
+            'missedDueDateReturnsStockWithoutAnyWebhookAndRefundsALateDeposit',
+            'expiredRaffleWinnerAccountPassesTheOfferToTheNextEntrant',
+            'cancellingAnUnpaidAccountReopensItsSeat',
+            'depositedOrderIsRefundedToTheBuyersAccountOnceTheAccountIsCorrected',
+            'reversedDepositBlocksShipmentAndPayoutUntilTheMoneyReturns',
+            'reversedDepositThatNeverReturnsCancelsTheOrderWithoutARefund',
+            'accountChosenInTheTossWindowForACardCheckoutIsClosed',
+            'lostIssueResponseIsLookedUpSoTheBuyerStillGetsTheAccountNumber',
+            'genericCheckoutHoldsStockBeforeAuthorization',
+            'refundAccountIsRequiredBeforeAnAccountCanBeIssued'
     ] as Set
     useJUnitPlatform {
         includeTags 'integration'
@@ -152,7 +163,8 @@ tasks.register('integrationTest', Test) {
     afterTest { descriptor, result ->
         if (result.resultType != org.gradle.api.tasks.testing.TestResult.ResultType.SKIPPED) {
             executedIntegrationTests++
-            if (descriptor.className == 'com.example.payment.CommerceLifecycleHttpIntegrationTest') {
+            if (descriptor.className in ['com.example.payment.CommerceLifecycleHttpIntegrationTest',
+                                         'com.example.payment.VirtualAccountLifecycleIntegrationTest']) {
                 for (def current = descriptor; current != null; current = current.parent) {
                     requiredRecoveryScenarios.each { scenario ->
                         if (current.name.startsWith(scenario + '(')) executedRecoveryScenarios.add(scenario)

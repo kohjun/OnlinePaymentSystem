@@ -87,6 +87,8 @@ public class OrderCancellationLedgerWriter {
         if (cancellation.getStatus() == OrderCancellationStatus.COMPLETED) {
             return cancellation;
         }
+        OrderCancellationStatus previousStatus = cancellation.getStatus();
+        String previousReason = cancellation.getFailureReason();
         if (outcome.refund() != null) {
             cancellation.setRefundId(outcome.refund().getRefundId());
         }
@@ -113,7 +115,14 @@ public class OrderCancellationLedgerWriter {
             cancellation.setStatus(OrderCancellationStatus.REFUND_FAILED);
             cancellation.setFailureReason(outcome.message());
         }
+        // 바뀐 것이 없어도 확인한 시각은 남겨야 재조정 작업이 다른 취소를 먼저 볼 수 있다.
+        cancellation.setUpdatedAt(LocalDateTime.now());
         cancellationRepository.saveAndFlush(cancellation);
+        if (cancellation.getStatus() == previousStatus
+                && java.util.Objects.equals(cancellation.getFailureReason(), previousReason)) {
+            // 다시 입금되거나 환불 계좌를 고칠 때까지 며칠 걸릴 수 있다. 재시도마다 같은 이벤트를 쌓지 않는다.
+            return cancellation;
+        }
         recordEvent(order, cancellation, "ORDER_CANCELLATION_UPDATED");
         notifyCancellation(order, cancellation);
         return cancellation;

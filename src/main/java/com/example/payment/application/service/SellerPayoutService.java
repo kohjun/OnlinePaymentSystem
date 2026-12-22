@@ -289,6 +289,38 @@ public class SellerPayoutService {
                 });
     }
 
+    /** 입금이 취소되기 전에 이미 송금한 정산금은 회수 대상으로 표시한다. 송금 전이면 정산 가드가 막는다. */
+    @Transactional
+    public void holdForDepositReversal(String sourceType, String sourceId) {
+        sellerPayoutRepository.findBySourceForUpdate(sourceType, sourceId)
+                .filter(payout -> payout.getStatus() == SellerPayoutStatus.RELEASED)
+                .ifPresent(payout -> {
+                    payout.setStatus(SellerPayoutStatus.RECOVERY_REQUIRED);
+                    sellerPayoutRepository.save(payout);
+                });
+    }
+
+    /** 다시 입금됐으므로 송금한 정산금을 회수하지 않아도 된다. 다른 회수 사유가 없는지는 주문을 잠근 호출자가 확인한다. */
+    @Transactional
+    public void releaseDepositHold(String sourceType, String sourceId) {
+        sellerPayoutRepository.findBySourceForUpdate(sourceType, sourceId)
+                .filter(payout -> payout.getStatus() == SellerPayoutStatus.RECOVERY_REQUIRED && payout.getReleasedAt() != null)
+                .ifPresent(payout -> {
+                    payout.setStatus(SellerPayoutStatus.RELEASED);
+                    sellerPayoutRepository.save(payout);
+                });
+    }
+
+    @Transactional
+    public void disputeUnlessSettled(String sourceType, String sourceId) {
+        sellerPayoutRepository.findBySourceForUpdate(sourceType, sourceId)
+                .filter(payout -> !recoveryState(payout) && payout.getStatus() != SellerPayoutStatus.RELEASED)
+                .ifPresent(payout -> {
+                    payout.setStatus(SellerPayoutStatus.DISPUTED);
+                    sellerPayoutRepository.save(payout);
+                });
+    }
+
     @Transactional
     public Optional<SellerPayoutResponse> applyProviderRefundStatus(String sourceType, String sourceId, boolean partialRefund) {
         return sellerPayoutRepository.findBySourceForUpdate(sourceType, sourceId)

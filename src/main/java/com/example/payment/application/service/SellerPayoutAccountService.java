@@ -8,6 +8,7 @@ import com.example.payment.domain.model.marketplace.SellerProfile;
 import com.example.payment.domain.repository.SellerPayoutAccountRepository;
 import com.example.payment.domain.repository.SellerProfileRepository;
 import com.example.payment.infrastructure.gateway.TossPayoutsProperties;
+import com.example.payment.infrastructure.security.AccountNumberCipher;
 import com.example.payment.presentation.dto.request.ReviewSellerPayoutAccountRequest;
 import com.example.payment.presentation.dto.request.SubmitSellerPayoutAccountRequest;
 import com.example.payment.presentation.dto.response.SellerPayoutAccountResponse;
@@ -20,15 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.time.LocalDateTime;
-import java.util.Base64;
-import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -38,13 +31,10 @@ import java.util.UUID;
 @Slf4j
 public class SellerPayoutAccountService {
 
-    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-    private static final String DEFAULT_LOCAL_WRAPPING_SEED = "everysale-dev-payout-account-key-v1";
-
     private final SellerPayoutAccountRepository payoutAccountRepository;
     private final SellerProfileRepository sellerProfileRepository;
     private ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider;
-    private TossPayoutsProperties tossPayoutsProperties;
+    private AccountNumberCipher accountNumberCipher = new AccountNumberCipher(null);
 
     @Autowired(required = false)
     public void setOnboardingDependencies(
@@ -52,7 +42,7 @@ public class SellerPayoutAccountService {
             TossPayoutsProperties tossPayoutsProperties
     ) {
         this.onboardingGatewayProvider = onboardingGatewayProvider;
-        this.tossPayoutsProperties = tossPayoutsProperties;
+        this.accountNumberCipher = new AccountNumberCipher(tossPayoutsProperties);
     }
 
     @Transactional(readOnly = true)
@@ -254,7 +244,7 @@ public class SellerPayoutAccountService {
             String tokenRef = trimToNull(request.getAccountRef()) != null
                     ? request.getAccountRef().trim()
                     : "tok_" + normalizeCode(request.getBankCode()) + "_" + shortId();
-            String ciphertext = encryptAccountNumber(rawAccountNumber);
+            String ciphertext = accountNumberCipher.encrypt(rawAccountNumber);
             return new ResolvedAccountMaterial(tokenRef, last4, ciphertext);
         }
         if (resolveOnboardingGateway() != null) {
@@ -269,49 +259,14 @@ public class SellerPayoutAccountService {
         return new ResolvedAccountMaterial(accountRef, last4, null);
     }
 
-    private String encryptAccountNumber(String plainDigits) {
-        try {
-            byte[] keyBytes = deriveAesKey();
-            byte[] iv = new byte[12];
-            SECURE_RANDOM.nextBytes(iv);
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(keyBytes, "AES"), new GCMParameterSpec(128, iv));
-            byte[] encrypted = cipher.doFinal(plainDigits.getBytes(StandardCharsets.UTF_8));
-            byte[] combined = new byte[iv.length + encrypted.length];
-            System.arraycopy(iv, 0, combined, 0, iv.length);
-            System.arraycopy(encrypted, 0, combined, iv.length, encrypted.length);
-            return "v1:" + Base64.getEncoder().encodeToString(combined);
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to protect payout account number", e);
-        }
-    }
-
+    /** 복호화할 수 없는 계좌는 계좌번호가 없는 것과 같이 다룬다. 판매자가 다시 제출하면 풀린다. */
     private String decryptAccountNumber(String ciphertext) {
-        if (ciphertext == null || !ciphertext.startsWith("v1:")) {
-            return null;
-        }
         try {
-            byte[] combined = Base64.getDecoder().decode(ciphertext.substring(3));
-            byte[] iv = new byte[12];
-            byte[] encrypted = new byte[combined.length - 12];
-            System.arraycopy(combined, 0, iv, 0, 12);
-            System.arraycopy(combined, 12, encrypted, 0, encrypted.length);
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(deriveAesKey(), "AES"), new GCMParameterSpec(128, iv));
-            return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            log.warn("Could not decrypt stored account number ciphertext: {}", e.getMessage());
+            return accountNumberCipher.decrypt(ciphertext);
+        } catch (IllegalStateException failure) {
+            log.warn("Could not decrypt stored account number ciphertext: {}", failure.getMessage());
             return null;
         }
-    }
-
-    private byte[] deriveAesKey() throws Exception {
-        String configuredHex = tossPayoutsProperties != null ? tossPayoutsProperties.getSecurityKey() : null;
-        if (configuredHex != null && configuredHex.trim().matches("^[0-9a-fA-F]{64}$")) {
-            return HexFormat.of().parseHex(configuredHex.trim());
-        }
-        return MessageDigest.getInstance("SHA-256")
-                .digest(DEFAULT_LOCAL_WRAPPING_SEED.getBytes(StandardCharsets.UTF_8));
     }
 
     private String buildRefSellerId(String sellerId) {

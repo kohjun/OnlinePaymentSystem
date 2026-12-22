@@ -155,6 +155,31 @@ class DistributionReadinessServiceTest {
         assertTrue(report.blockingIssues().stream().anyMatch(issue -> issue.contains("ddl-auto=validate")));
     }
 
+    /** 필요한 작업이나 암호화 키가 빠진 채 가상계좌를 켜면 배포를 막는다. */
+    @org.junit.jupiter.params.ParameterizedTest(name = "missing {0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "none", "app.temporal.enabled", "payment.toss.webhook.enabled", "payment.toss.reconciliation.enabled",
+            "app.payout.transfer.toss.security-key"})
+    void productionModeBlocksVirtualAccountsWithoutTheirRecoveryPath(String missing) {
+        CacheService cacheService = mock(CacheService.class);
+        when(cacheService.isRedisConnected()).thenReturn(true);
+        MockEnvironment environment = baseEnvironment()
+                .withProperty("app.distribution.mode", "PRODUCTION")
+                .withProperty("payment.toss.virtual-account-enabled", "true")
+                .withProperty("app.temporal.enabled", "true")
+                .withProperty("payment.toss.webhook.enabled", "true")
+                .withProperty("payment.toss.reconciliation.enabled", "true")
+                .withProperty("app.payout.transfer.toss.security-key", "ab".repeat(32));
+        if (!"none".equals(missing)) environment.setProperty(missing, missing.endsWith("key") ? "" : "false");
+
+        DistributionReadinessService.ReadinessCheck check =
+                new DistributionReadinessService(cacheService, environment, payoutGatewayProvider).evaluate().checks().stream()
+                        .filter(candidate -> "toss-virtual-account".equals(candidate.id())).findFirst().orElseThrow();
+
+        assertEquals("none".equals(missing) ? "PASS" : "FAIL", check.status());
+        assertEquals(!"none".equals(missing), check.blocking());
+    }
+
     @Test
     void productionModeBlocksLocalMarketplaceMediaStorage() {
         CacheService cacheService = mock(CacheService.class);

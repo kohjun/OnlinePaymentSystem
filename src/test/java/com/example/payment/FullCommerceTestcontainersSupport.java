@@ -104,6 +104,16 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
     static final java.util.concurrent.atomic.AtomicBoolean DROP_CANCEL_RESPONSE = new java.util.concurrent.atomic.AtomicBoolean();
     static final java.util.concurrent.atomic.AtomicBoolean FAIL_CANCEL = new java.util.concurrent.atomic.AtomicBoolean();
     static final java.util.concurrent.atomic.AtomicInteger FAIL_LOOKUPS = new java.util.concurrent.atomic.AtomicInteger();
+    /** 값이 있으면 승인 요청에 가상계좌를 발급한다. 값은 입금 기한이다. */
+    static final java.util.concurrent.atomic.AtomicReference<OffsetDateTime> VIRTUAL_ACCOUNT_DUE =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    /** 승인 요청이 도착한 순간 서버가 무엇을 커밋해 두었는지 확인할 때 쓴다. 인자는 주문 ID다. */
+    static final java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<String>> ON_CONFIRM =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    static final java.util.concurrent.atomic.AtomicReference<String> REJECTED_REFUND_ACCOUNT =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    /** 받은 취소 요청 본문. 멱등키는 idempotencyKey로 함께 담는다. */
+    static final java.util.List<Map<String, Object>> CANCEL_REQUESTS = new java.util.concurrent.CopyOnWriteArrayList<>();
     static final java.util.concurrent.atomic.AtomicReference<CancelResponseBarrier> CANCEL_RESPONSE_BARRIER =
             new java.util.concurrent.atomic.AtomicReference<>();
 
@@ -112,7 +122,33 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
         final java.util.concurrent.CountDownLatch releaseResponse = new java.util.concurrent.CountDownLatch(1);
     }
 
+    static Map<String, Object> tossPayment(String orderId) {
+        return TOSS_PAYMENTS.values().stream().filter(value -> orderId.equals(value.get("orderId"))).findFirst().orElseThrow();
+    }
+
+    /** 구매자가 가상계좌에 입금했다. */
+    static void deposit(String orderId) {
+        Map<String, Object> payment = tossPayment(orderId);
+        synchronized (payment) {
+            payment.put("status", "DONE");
+            payment.put("approvedAt", OffsetDateTime.now().toString());
+        }
+    }
+
+    /** 은행이 입금을 취소해 토스가 DONE을 WAITING_FOR_DEPOSIT로 되돌렸다. */
+    static void reverseDeposit(String orderId) {
+        Map<String, Object> payment = tossPayment(orderId);
+        synchronized (payment) {
+            payment.put("status", "WAITING_FOR_DEPOSIT");
+            payment.put("approvedAt", null);
+        }
+    }
+
     static void resetTossStub() {
+        VIRTUAL_ACCOUNT_DUE.set(null);
+        ON_CONFIRM.set(null);
+        REJECTED_REFUND_ACCOUNT.set(null);
+        CANCEL_REQUESTS.clear();
         var payoutBarrier = PAYOUT_RESPONSE_BARRIER.getAndSet(null);
         if (payoutBarrier != null) payoutBarrier.releaseResponse.countDown();
         PAYOUT_SUBMIT_CALLS.set(0);
@@ -175,13 +211,24 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
                 TOSS_CONFIRM_CALLS.incrementAndGet();
                 Map<String, Object> request = OBJECT_MAPPER.readValue(exchange.getRequestBody(), new TypeReference<>() {});
                 String paymentKey = String.valueOf(request.get("paymentKey"));
+                var onConfirm = ON_CONFIRM.get();
+                if (onConfirm != null) onConfirm.accept(String.valueOf(request.get("orderId")));
+                OffsetDateTime depositDue = VIRTUAL_ACCOUNT_DUE.get();
                 Map<String, Object> payment = TOSS_PAYMENTS.computeIfAbsent(paymentKey, key -> {
                     Map<String, Object> created = new LinkedHashMap<>();
                     created.put("paymentKey", key); created.put("orderId", request.get("orderId")); created.put("status", "DONE");
                     created.put("totalAmount", new BigDecimal(String.valueOf(request.get("amount"))));
                     created.put("balanceAmount", created.get("totalAmount")); created.put("currency", "KRW");
-                    created.put("approvedAt", OffsetDateTime.now().toString());
-                    created.put("card", Map.of("approveNo", "E2E12345"));
+                    if (depositDue == null) {
+                        created.put("approvedAt", OffsetDateTime.now().toString());
+                        created.put("card", Map.of("approveNo", "E2E12345"));
+                    } else {
+                        created.put("status", "WAITING_FOR_DEPOSIT");
+                        created.put("approvedAt", null);
+                        created.put("method", "가상계좌");
+                        created.put("virtualAccount", Map.of("bankCode", "88", "accountNumber", "X6505636518308",
+                                "customerName", "구매자", "dueDate", depositDue.toString()));
+                    }
                     created.put("cancels", new java.util.ArrayList<>());
                     return created;
                 });
@@ -191,12 +238,25 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
             }
             if ("POST".equals(exchange.getRequestMethod()) && path.matches("/v1/payments/[^/]+/cancel")) {
                 TOSS_CANCEL_CALLS.incrementAndGet();
+                Map<String, Object> request = OBJECT_MAPPER.readValue(exchange.getRequestBody(), new TypeReference<>() {});
+                String refundKey = exchange.getRequestHeaders().getFirst("Idempotency-Key");
+                Map<String, Object> received = new LinkedHashMap<>(request);
+                received.put("idempotencyKey", refundKey);
+                CANCEL_REQUESTS.add(received);
                 if (FAIL_CANCEL.get()) { sendJson(exchange, 400, Map.of("code", "NOT_CANCELABLE_PAYMENT", "message", "rejected")); return; }
                 String key = path.substring("/v1/payments/".length(), path.length() - "/cancel".length());
                 Map<String, Object> payment = TOSS_PAYMENTS.get(key);
                 if (payment == null) { sendJson(exchange, 404, Map.of("code", "NOT_FOUND_PAYMENT")); return; }
-                Map<String, Object> request = OBJECT_MAPPER.readValue(exchange.getRequestBody(), new TypeReference<>() {});
-                String refundKey = exchange.getRequestHeaders().getFirst("Idempotency-Key");
+                if (payment.containsKey("virtualAccount") && "DONE".equals(payment.get("status"))) {
+                    // 입금된 가상계좌는 돌려받을 계좌가 있어야 취소된다.
+                    var account = (Map<String, Object>) request.get("refundReceiveAccount");
+                    if (account == null) {
+                        sendJson(exchange, 400, Map.of("code", "INVALID_REFUND_ACCOUNT_INFO", "message", "환불 계좌가 필요합니다.")); return;
+                    }
+                    if (String.valueOf(account.get("accountNumber")).equals(REJECTED_REFUND_ACCOUNT.get())) {
+                        sendJson(exchange, 400, Map.of("code", "INVALID_REFUND_ACCOUNT_NUMBER", "message", "잘못된 환불 계좌번호입니다.")); return;
+                    }
+                }
                 synchronized (payment) {
                     if (TOSS_REFUND_KEYS.add(key + ":" + refundKey)) {
                         BigDecimal balance = new BigDecimal(payment.get("balanceAmount").toString());

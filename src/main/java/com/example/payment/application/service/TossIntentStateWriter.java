@@ -52,54 +52,16 @@ public class TossIntentStateWriter {
     }
 
     @Transactional
-    public TossPaymentIntent recordWaitingForDeposit(
-            String intentId,
-            String paymentKey,
-            String bank,
-            String accountNumber,
-            LocalDateTime dueDate,
-            String depositorName,
-            CompleteReservationResponse response
-    ) {
-        TossPaymentIntent intent = intents.findByIdForUpdate(intentId)
-                .orElseThrow(() -> new IllegalArgumentException("Toss payment intent not found: " + intentId));
-        if ("SUCCESS".equals(intent.getStatus())) {
-            return intent;
-        }
-        intent.setStatus("WAITING_FOR_DEPOSIT");
-        if (paymentKey != null && !paymentKey.isBlank()) {
-            intent.setPaymentKey(paymentKey);
-        }
-        intent.setVirtualAccountBank(bank);
-        intent.setVirtualAccountNumber(accountNumber);
-        intent.setVirtualAccountDueDate(dueDate);
-        intent.setDepositorName(depositorName);
-        if (dueDate != null && (intent.getExpiresAt() == null || dueDate.isAfter(intent.getExpiresAt()))) {
-            intent.setExpiresAt(dueDate);
-            if (intent.getInventoryReservationId() != null) {
-                holds.findById(intent.getInventoryReservationId()).ifPresent(hold -> {
-                    if (hold.getExpiresAt() == null || dueDate.isAfter(hold.getExpiresAt())) {
-                        hold.setExpiresAt(dueDate);
-                        holds.save(hold);
-                    }
-                });
-            }
-        }
-        if (response != null) {
-            try {
-                intent.setResponseBody(mapper.writeValueAsString(response));
-            } catch (Exception ignored) {
-            }
-        }
-        return intents.save(intent);
-    }
-
-    @Transactional
     public void recordResponse(String intentId, CompleteReservationResponse response) {
         var intent = intents.findByIdForUpdate(intentId).orElseThrow();
         if (Set.of("SUCCESS", "FAILED", "CANCELLED", "CANCELED").contains(intent.getStatus()) && intent.getResponseBody() != null) return;
         intent.setWorkflowId(response.getWorkflowId());
-        intent.setStatus(response.isTerminal() ? response.getStatus() : "PENDING");
+        if (response.isTerminal()) {
+            intent.setStatus(response.getStatus());
+        } else if (!TossPaymentIntent.WAITING_FOR_DEPOSIT.equals(intent.getStatus())) {
+            // 워크플로가 계좌를 발급하고 적은 입금 대기를 진행 중으로 되돌리지 않는다.
+            intent.setStatus("PENDING");
+        }
         try { intent.setResponseBody(response.isTerminal() ? mapper.writeValueAsString(response) : null); }
         catch (Exception failure) { throw new IllegalStateException("Cannot serialize checkout response", failure); }
         intents.save(intent);

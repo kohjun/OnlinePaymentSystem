@@ -18,6 +18,10 @@ public class MarketplaceOrderResponse {
 
     private String marketplaceOrderId;
     private String cancellationStatus;
+    /** 구매자가 환불 계좌를 다시 입력해야 환불이 이어진다. */
+    private boolean refundAccountRequired;
+    /** 입금이 취소돼 다시 입금되기를 기다리는 주문. 그동안 발송과 정산이 막힌다. */
+    private boolean depositReversed;
     private String saleEventId;
     private String listingId;
     private String sellerId;

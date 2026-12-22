@@ -41,17 +41,35 @@ public class InventoryRestorationService {
                 .operationKey(operationKey).marketplaceOrderId(order.getMarketplaceOrderId())
                 .reservationId(order.getReservationId()).productId(order.getProductId()).quantity(order.getQuantity())
                 .type("ORDER_CANCELLATION_RESTORE").status("APPLIED").createdAt(LocalDateTime.now()).build());
+        projectToRedis(order.getProductId(), order.getQuantity(), operationKey);
+        return movement;
+    }
+
+    /** 마켓플레이스 주문 없이 확정된 재고를 돌려놓는다. 예약 상태가 RELEASED로 바뀌므로 두 번 부르면 아무것도 하지 않는다. */
+    @Transactional
+    public void restoreConfirmedReservation(String reservationId, String operationKey) {
+        InventoryReservationRecord reservation = reservationRepository.findByIdForUpdate(reservationId).orElse(null);
+        if (reservation == null || !"CONFIRMED".equals(reservation.getStatus())) return;
+        var inventory = inventoryRepository.findByIdForUpdate(reservation.getProductId()).orElseThrow();
+        inventory.setAvailableQuantity(inventory.getAvailableQuantity() + reservation.getQuantity());
+        if (inventory.getAvailableQuantity() > inventory.getTotalQuantity()) throw new IllegalStateException("Inventory restoration exceeds total stock");
+        inventoryRepository.save(inventory);
+        reservation.setStatus("RELEASED");
+        reservationRepository.save(reservation);
+        projectToRedis(reservation.getProductId(), reservation.getQuantity(), operationKey);
+    }
+
+    private void projectToRedis(String productId, int quantity, String operationKey) {
         syncIssues.save(InventorySyncIssue.builder().issueId("RESTORE-" + UUID.randomUUID())
-                .reservationId(operationKey).productId(order.getProductId()).quantity(order.getQuantity())
+                .reservationId(operationKey).productId(productId).quantity(quantity)
                 .issueType("RESTORE_REDIS_REQUIRED").status("PENDING").attemptCount(0).build());
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override public void afterCommit() {
-                    try { resourceReservationService.restoreConfirmedResource("inventory:" + order.getProductId(), order.getQuantity(), operationKey); }
+                    try { resourceReservationService.restoreConfirmedResource("inventory:" + productId, quantity, operationKey); }
                     catch (RuntimeException ignored) { /* The durable projection remains pending. */ }
                 }
             });
         }
-        return movement;
     }
 }

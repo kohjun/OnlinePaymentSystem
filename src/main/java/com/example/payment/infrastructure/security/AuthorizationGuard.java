@@ -134,6 +134,13 @@ public class AuthorizationGuard {
         requireCustomerAccess(intent.getCustomerId());
     }
 
+    public void requireTossOrderAccess(String orderId) {
+        requireAuthenticated();
+        TossPaymentIntent intent = tossPaymentIntentRepository.findByOrderId(orderId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Toss payment intent not found."));
+        requireCustomerAccess(intent.getCustomerId());
+    }
+
     public EverySalePrincipal currentPrincipal() {
         requireAuthenticated();
         Authentication authentication = authentication();

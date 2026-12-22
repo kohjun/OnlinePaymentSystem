@@ -248,6 +248,7 @@ Expected responses:
 
 - `200 OK` with `status: SUCCESS` when the Temporal workflow completes within the synchronous wait window.
 - `202 Accepted` with `status: PENDING` and `workflowId` when the workflow is still running.
+- `202 Accepted` with `status: WAITING_FOR_DEPOSIT` and the account under `payment` when a virtual account was issued.
 - `400 Bad Request` with `status: FAILED` when the Saga fails and compensation is attempted.
 - `409 Conflict` for amount mismatch or Toss confirm conflicts.
 
@@ -263,7 +264,7 @@ Toss webhook recovery endpoint:
 POST /api/payments/toss/webhooks/{TOSS_WEBHOOK_PATH_TOKEN}
 ```
 
-The endpoint stores the raw event first and processes it idempotently. Supported events are `PAYMENT_STATUS_CHANGED` and `CANCEL_STATUS_CHANGED`.
+The endpoint stores the raw event first and processes it idempotently. Supported payment events are `PAYMENT_STATUS_CHANGED`, `CANCEL_STATUS_CHANGED`, and `DEPOSIT_CALLBACK` (virtual account issue, deposit, and cancellation). Register all three in the Toss console. The payload is only a signal: the server looks the payment up at Toss before changing anything.
 
 Validate the configured Toss test credentials without creating or approving a payment:
 
@@ -277,17 +278,34 @@ The script loads `.env` into the child process without printing values, requires
 
 `TOSS_VIRTUAL_ACCOUNT_ENABLED` (`payment.toss.virtual-account-enabled`) defaults to `false`. While it is off, every checkout-intent endpoint and `/api/reservations/complete` reject `VIRTUAL_ACCOUNT` with `400` before any stock or seat is held, and the storefront hides the option. The storefront reads `virtualAccountEnabled` from `GET /api/payments/health`. Accounts that were already issued keep being processed.
 
-Do not turn it on until these are fixed:
+How it works when it is on:
 
-- Release the stock, seat, or winner offer when nobody deposits before the due date or the account is cancelled. The intent currently stays `WAITING_FOR_DEPOSIT` and keeps the hold.
-- Commit the authorization fence and the payment row before the provider call that issues the account, and refund a deposit when the order cannot be created.
-- Hold stock before issuing an account through `POST /api/payments/toss/intents`.
-- Collect the buyer's refund account and send it with the cancellation. Paid orders cannot be refunded without it.
-- Create the order from the deposit webhook. The webhook currently returns the stored waiting response, and only the reconciliation job picks the deposit up.
-- Count `WAITING_FOR_DEPOSIT` in the purchase limit, duplicate-checkout, seat-release, and listing-pause checks.
-- Block shipment and payout when Toss moves a payment from `DONE` back to `WAITING_FOR_DEPOSIT`.
-- Look the payment up when the issue result is unknown, so the buyer still gets the account number, and stop answering `400` from confirm when an account is issued.
-- Check the method the buyer actually used in the Toss window. The server only sees the method named in the intent, so a modified client can still pick a virtual account on a card intent. Until then, also keep virtual accounts out of the Toss merchant contract.
+- **Issue.** Every checkout holds stock and commits the authorization fence and the payment row before the Toss call that issues the account. If the response is lost, the payment is looked up, so the buyer still gets the account number. Confirm answers `202`, and the notification inbox keeps a link back to the account.
+- **Due date.** Toss leaves an expired account in `WAITING_FOR_DEPOSIT` and sends no webhook, so the checkout workflow wakes up at the due date plus a grace period, cancels the account, looks the payment up again, and only then returns the stock, seat, or winner offer. A lookup that fails releases nothing.
+- **Deposit.** The deposit webhook wakes the workflow, which creates the order. The webhook is retried until the order reflects the deposit.
+- **Cancellation.** The buyer can cancel an unpaid account from the checkout banner. If the deposit arrived first, the order goes through instead.
+- **Refund account.** A virtual account checkout needs `paymentInfo.refundAccount` (`bankCode`, `accountNumber`, `holderName`) and is rejected before any hold without it. The number is stored encrypted and sent as `refundReceiveAccount` with the cancellation. If Toss rejects the account, the refund stops as `FAILED` until the buyer corrects it with `PUT /api/payments/toss/orders/{orderId}/refund-account`.
+- **Late deposit.** Money that arrives after the order was closed is refunded to the refund account. Closed accounts are looked up once more a day later, in case the webhook was lost.
+- **Reversed deposit.** When Toss moves a payment from `DONE` back to `WAITING_FOR_DEPOSIT`, shipment, buyer confirmation, and payout stop until the money returns. If it does not return by the due date, an unshipped order is cancelled and restocked without a refund, and a shipped one becomes a dispute. A payout that was already sent is marked `RECOVERY_REQUIRED`.
+- **Limits.** `WAITING_FOR_DEPOSIT` counts in the purchase limit, duplicate-checkout, seat-release, and listing-pause checks.
+- **Method check.** The server reads the method the buyer actually used from Toss. A virtual account issued for a card intent, or one with a longer due date than allowed, is cancelled and never shown to the buyer.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `TOSS_VIRTUAL_ACCOUNT_ENABLED` | `false` | Accept virtual accounts |
+| `TOSS_VIRTUAL_ACCOUNT_VALID_HOURS` | `24` | Hours to deposit. Stock stays held for this long |
+| `TOSS_VIRTUAL_ACCOUNT_EXPIRY_GRACE_MINUTES` | `10` | Extra wait after the due date before the account is closed |
+
+It also needs Temporal, the Toss webhook, Toss reconciliation, and `PAYOUT_TOSS_SECURITY_KEY` (64 hex characters; it encrypts refund accounts). `GET /api/system/readiness` reports a blocking `toss-virtual-account` failure in production when one is missing. Changing the key makes stored refund accounts unreadable.
+
+The automated tests use a local Toss stub. Before turning it on, check these once with Toss test keys, because the stub only follows our reading of the documentation:
+
+- The Toss merchant contract covers virtual accounts and escrow. The payment window asks for escrow (`useEscrow` in `frontend/src/api.ts`); without that contract, remove the option. Ask Toss what escrow requires for shipping and digital tickets.
+- Issue an account, deposit, and cancel from the Toss developer console. Confirm that all three `DEPOSIT_CALLBACK` events arrive.
+- The issue response carries `virtualAccount.dueDate`. A value without an offset is read as KST. An account without a readable due date is cancelled.
+- Cancelling an unpaid account answers `CANCELED` without `refundReceiveAccount`, and cancelling after the deposit without it is rejected.
+- Refund a deposit to at least one bank whose Toss code differs from the three-digit code, such as KB (`004` → `06`).
+- A wrong refund account is rejected with one of `INVALID_REFUND_ACCOUNT_INFO`, `INVALID_REFUND_ACCOUNT_NUMBER`, `INVALID_BANK`, `FAILED_CLOSED_ACCOUNT_REFUND`, or `FORBIDDEN_BANK_REFUND_REQUEST`. Any other code leaves the refund `UNKNOWN` for an operator.
 
 ## Lookup APIs
 

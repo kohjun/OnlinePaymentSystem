@@ -16,6 +16,8 @@ public interface PaymentRecordRepository extends JpaRepository<PaymentRecord, St
 
     Optional<PaymentRecord> findByReservationId(String reservationId);
 
+    Optional<PaymentRecord> findByOrderId(String orderId);
+
     Optional<PaymentRecord> findByTransactionId(String transactionId);
 
     @org.springframework.data.jpa.repository.Query("""
@@ -25,6 +27,9 @@ public interface PaymentRecordRepository extends JpaRepository<PaymentRecord, St
             order by p.updatedAt asc
             """)
     List<PaymentRecord> findRefundsNeedingFinalization(Pageable pageable);
+
+    List<PaymentRecord> findByDepositRecheckAtLessThanEqualOrderByDepositRecheckAtAsc(
+            java.time.LocalDateTime now, Pageable pageable);
 
     List<PaymentRecord> findByCustomerIdOrderByCreatedAtDesc(String customerId, Pageable pageable);
 
