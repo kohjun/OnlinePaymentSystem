@@ -2,7 +2,7 @@ package com.example.payment.presentation.controller.v1;
 
 import com.example.payment.application.service.booking.BookingCatalogService;
 import com.example.payment.application.service.booking.BookingCatalogService.Registration;
-import com.example.payment.application.service.booking.SlotCursor;
+import com.example.payment.application.service.booking.PageCursor;
 import com.example.payment.application.service.booking.SlotQuery;
 import com.example.payment.application.service.booking.SlotView;
 import com.example.payment.infrastructure.security.apikey.ApiKeyPrincipal;
@@ -31,7 +31,6 @@ class SlotController {
     private static final Duration DEFAULT_PERIOD = Duration.ofDays(30);
     private static final Duration MAX_PERIOD = Duration.ofDays(90);
     private static final int MAX_QUERY_LENGTH = 100;
-    private static final int MAX_CURSOR_LENGTH = 512;
 
     private final BookingCatalogService catalog;
     private final StrictJsonReader json;
@@ -55,7 +54,7 @@ class SlotController {
         if (start != null && end != null && (end.isBefore(start) || end.isAfter(start.plus(MAX_PERIOD)))) {
             errors.add("to", "from보다 앞설 수 없고 from에서 90일까지 지정할 수 있습니다.");
         }
-        SlotCursor after = cursor(cursor, errors);
+        PageCursor after = errors.cursor("cursor", cursor);
         errors.throwIfAny();
         return SlotPageResponse.of(catalog.bookableSlots(key.tenantId(),
                 new SlotQuery(offeringId, q, start, end, minAvailable, after, limit)));
@@ -83,19 +82,5 @@ class SlotController {
                 json.read(body, SlotInput.class).toDefinition(errors));
         return ResponseEntity.status(saved.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(SlotResponse.of(saved.value()));
-    }
-
-    /** 커서는 불투명한 값이지만 누구나 고쳐 보낼 수 있으므로, 안에 든 시각과 식별자도 다른 입력처럼 검사한다. */
-    private SlotCursor cursor(String encoded, FieldErrors errors) {
-        if (encoded == null) {
-            return null;
-        }
-        SlotCursor decoded = encoded.length() > MAX_CURSOR_LENGTH ? null : SlotCursor.decode(encoded)
-                .filter(value -> FieldErrors.isExternalId(value.slotId()) && FieldErrors.isSupported(value.startsAt()))
-                .orElse(null);
-        if (decoded == null) {
-            errors.add("cursor", "이전 응답의 nextCursor를 그대로 보내세요.");
-        }
-        return decoded;
     }
 }

@@ -1,0 +1,96 @@
+package com.example.payment.domain.model.booking;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+import java.time.Instant;
+
+/**
+ * 예약 하나. {@link #bookingId}는 재고 선점 번호로도 쓴다. 상품, 시각, 가격, 취소 기한은 선점할 때의 값으로 고정된다.
+ */
+@Entity
+@Table(name = "bookings")
+@Getter
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class Booking {
+
+    @Id
+    @Column(name = "booking_id")
+    private String bookingId;
+
+    @Column(name = "tenant_id", nullable = false, updatable = false)
+    private String tenantId;
+
+    /** 예약을 만든 키. AGENT 키는 자기가 만든 예약만 볼 수 있다. */
+    @Column(name = "api_key_id", nullable = false, updatable = false)
+    private String apiKeyId;
+
+    @Column(name = "slot_id", nullable = false, updatable = false)
+    private String slotId;
+
+    @Column(name = "customer_reference", nullable = false, updatable = false)
+    private String customerReference;
+
+    @Column(nullable = false, updatable = false)
+    private Integer quantity;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private BookingStatus status;
+
+    @Column(name = "offering_id", nullable = false, updatable = false)
+    private String offeringId;
+
+    @Column(name = "offering_title", nullable = false, updatable = false)
+    private String offeringTitle;
+
+    @Column(name = "starts_at", nullable = false, updatable = false)
+    private Instant startsAt;
+
+    @Column(name = "ends_at", nullable = false, updatable = false)
+    private Instant endsAt;
+
+    @Column(name = "time_zone", nullable = false, updatable = false)
+    private String timeZone;
+
+    @Column(name = "refundable_until", updatable = false)
+    private Instant refundableUntil;
+
+    @Column(name = "total_price", nullable = false, updatable = false)
+    private Long totalPrice;
+
+    @Column(name = "expires_at", nullable = false, updatable = false)
+    private Instant expiresAt;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    /** 기한이 지났지만 아직 만료 작업이 자리를 반환하지 않은 선점. 밖에서는 이미 만료된 것으로 본다. */
+    public boolean isLapsedAt(Instant now) {
+        return status == BookingStatus.HELD && !now.isBefore(expiresAt);
+    }
+
+    public void release(Instant now) {
+        status = BookingStatus.RELEASED;
+        updatedAt = now;
+    }
+
+    /** 만료 작업이 언제 돌았는지와 관계없이 기한을 만료 시각으로 남긴다. */
+    public void expire() {
+        status = BookingStatus.EXPIRED;
+        updatedAt = expiresAt;
+    }
+}

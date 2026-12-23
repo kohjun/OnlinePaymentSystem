@@ -311,11 +311,21 @@ public class InventoryHoldService {
     /** 넘겨받을 다음 순위가 없을 때 만료된 낙찰 재고를 판매 가능 수량으로 돌려놓는다. */
     @Transactional
     public boolean releaseForOfferExpiry(String reservationId) {
+        return releaseUnpaid(reservationId, "EXPIRED");
+    }
+
+    /**
+     * 결제를 시작하지 않은 예약의 재고를 돌려놓는다. 만료 정리 작업이 먼저 푼 예약도 풀린 것으로 본다.
+     *
+     * @return 재고가 풀려 있으면 true, 예약이 없거나 결제가 시작돼 풀 수 없으면 false
+     */
+    @Transactional
+    public boolean releaseUnpaid(String reservationId, String terminalStatus) {
         if (!mayExpireOffer(reservationId)) {
             return false;
         }
         InventoryReservationRecord reservation = reservationRepository.findByIdForUpdate(reservationId).orElseThrow();
-        return !"RESERVED".equals(reservation.getStatus()) || releaseLocked(reservation, "EXPIRED");
+        return !"RESERVED".equals(reservation.getStatus()) || releaseLocked(reservation, terminalStatus);
     }
 
     @Transactional

@@ -3,7 +3,6 @@ package com.example.payment;
 import com.example.payment.application.service.InventoryHoldService;
 import com.example.payment.domain.model.api.ApiKeyKind;
 import com.example.payment.domain.model.api.ApiScope;
-import com.example.payment.infrastructure.security.apikey.ApiKeyService;
 import com.example.payment.infrastructure.security.apikey.ApiKeyService.IssuedApiKey;
 import com.example.payment.infrastructure.util.ResourceReservationService;
 import org.junit.jupiter.api.BeforeEach;
@@ -12,37 +11,24 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -56,29 +42,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Testcontainers(disabledWithoutDocker = true)
 @AutoConfigureTestRestTemplate
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class ApiV1CatalogIntegrationTest extends TestcontainersIntegrationSupport {
+class ApiV1CatalogIntegrationTest extends ApiV1IntegrationTestSupport {
 
-    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
-
-    @Autowired private TestRestTemplate rest;
-    @Autowired private ApiKeyService apiKeys;
     @Autowired private InventoryHoldService holds;
     @Autowired private ResourceReservationService resources;
-    @Autowired private StringRedisTemplate redis;
-    @Autowired private JdbcTemplate jdbc;
 
-    private final String runId = UUID.randomUUID().toString().substring(0, 8);
-    private final String tenant = "tenant-a-" + runId;
-    private final String otherTenant = "tenant-b-" + runId;
-    private String server;
     private String agent;
-    private String otherServer;
 
     @BeforeEach
-    void issueKeys() {
-        server = key(tenant, ApiKeyKind.SERVER, EnumSet.allOf(ApiScope.class));
+    void issueAgentKey() {
         agent = key(tenant, ApiKeyKind.AGENT, Set.of(ApiScope.SLOTS_READ));
-        otherServer = key(otherTenant, ApiKeyKind.SERVER, EnumSet.allOf(ApiScope.class));
     }
 
     // 키가 없거나 쓸 수 없음
@@ -153,7 +126,7 @@ class ApiV1CatalogIntegrationTest extends TestcontainersIntegrationSupport {
     void routesOutsideTheContractAreNotOpenToAnyKey() {
         assertProblem(get("/offerings/pottery", server), 404, "RESOURCE_NOT_FOUND");
         assertProblem(call(HttpMethod.DELETE, "/slots/slot-1", server, null), 404, "RESOURCE_NOT_FOUND");
-        assertProblem(call(HttpMethod.POST, "/bookings", server, "{}"), 404, "RESOURCE_NOT_FOUND");
+        assertProblem(call(HttpMethod.POST, "/bookings/any/checkout", server, "{}"), 404, "RESOURCE_NOT_FOUND");
     }
 
     // 다른 고객사
@@ -402,8 +375,10 @@ class ApiV1CatalogIntegrationTest extends TestcontainersIntegrationSupport {
 
     @Test
     void concurrentFirstRegistrationsCreateOneSlot() throws Exception {
-        List<Integer> offeringStatuses = together(6, () -> putOffering(server, "pottery", "도자기 클래스").getStatusCode().value());
-        List<Integer> slotStatuses = together(6, () -> putSlot(server, "slot-1", slot("pottery")).getStatusCode().value());
+        List<Integer> offeringStatuses = sorted(together(6,
+                i -> putOffering(server, "pottery", "도자기 클래스").getStatusCode().value()));
+        List<Integer> slotStatuses = sorted(together(6,
+                i -> putSlot(server, "slot-1", slot("pottery")).getStatusCode().value()));
 
         assertEquals(List.of(200, 200, 200, 200, 200, 201), offeringStatuses);
         assertEquals(List.of(200, 200, 200, 200, 200, 201), slotStatuses);
@@ -411,30 +386,8 @@ class ApiV1CatalogIntegrationTest extends TestcontainersIntegrationSupport {
         assertStock("slot-1", 10, 10, 0);
     }
 
-    private List<Integer> together(int threads, Callable<Integer> request) throws Exception {
-        ExecutorService executor = Executors.newFixedThreadPool(threads);
-        try {
-            CountDownLatch start = new CountDownLatch(1);
-            List<Future<Integer>> pending = new ArrayList<>();
-            for (int i = 0; i < threads; i++) {
-                pending.add(executor.submit(() -> {
-                    start.await();
-                    return request.call();
-                }));
-            }
-            start.countDown();
-            List<Integer> statuses = new ArrayList<>();
-            for (Future<Integer> result : pending) {
-                statuses.add(result.get());
-            }
-            return statuses.stream().sorted().toList();
-        } finally {
-            executor.shutdownNow();
-        }
-    }
-
-    private String key(String tenantId, ApiKeyKind kind, Set<ApiScope> scopes) {
-        return apiKeys.issue(tenantId, "테스트 키", kind, scopes, null, "integration-test").secret();
+    private List<Integer> sorted(List<Integer> values) {
+        return values.stream().sorted().toList();
     }
 
     private String hold(String slotId, int quantity) {
@@ -444,104 +397,9 @@ class ApiV1CatalogIntegrationTest extends TestcontainersIntegrationSupport {
         return reservationId;
     }
 
-    private String productId(String slotId) {
-        return jdbc.queryForObject("select product_id from bookable_slots where tenant_id = ? and slot_id = ?",
-                String.class, tenant, slotId);
-    }
-
-    private void assertStock(String slotId, int total, int available, int reserved) {
-        String productId = productId(slotId);
-        Map<String, Object> database = jdbc.queryForMap(
-                "select total_quantity, available_quantity, reserved_quantity from inventory where product_id = ?", productId);
-        assertEquals(Map.of("total_quantity", total, "available_quantity", available, "reserved_quantity", reserved), database);
-        assertEquals(Map.of("total", String.valueOf(total), "available", String.valueOf(available),
-                "reserved", String.valueOf(reserved)), redis.opsForHash().entries("inventory:" + productId));
-    }
-
-    private void assertProblem(ResponseEntity<Map> response, int status, String code) {
-        assertEquals(status, response.getStatusCode().value(), () -> String.valueOf(response.getBody()));
-        assertEquals(code, response.getBody().get("code"));
-        assertTrue(MediaType.APPLICATION_PROBLEM_JSON.isCompatibleWith(response.getHeaders().getContentType()));
-        assertTrue(response.getBody().keySet().containsAll(
-                Set.of("type", "title", "status", "code", "detail", "retryable", "correlationId")));
-        assertEquals(response.getHeaders().getFirst("X-Correlation-Id"), response.getBody().get("correlationId"));
-    }
-
-    private void assertInvalid(ResponseEntity<Map> response, String field) {
-        assertProblem(response, 400, "VALIDATION_FAILED");
-        assertEquals(Set.of(field), ((Map<?, ?>) response.getBody().get("errors")).keySet());
-    }
-
-    private int count(String sql, Object... arguments) {
-        return jdbc.queryForObject(sql, Integer.class, arguments);
-    }
-
     private List<String> slotIds(ResponseEntity<Map> page) {
         assertEquals(200, page.getStatusCode().value(), () -> String.valueOf(page.getBody()));
         return ((List<Map<String, Object>>) page.getBody().get("items")).stream()
                 .map(item -> (String) item.get("slotId")).toList();
-    }
-
-    private Map<String, Object> slot(String offeringId) {
-        return at(new HashMap<>(Map.of("offeringId", offeringId, "timeZone", "Asia/Seoul", "seating", "GENERAL",
-                        "capacity", 10, "unitPrice", Map.of("amount", 35000, "currency", "KRW"))),
-                OffsetDateTime.now(SEOUL).plusDays(5).truncatedTo(ChronoUnit.DAYS));
-    }
-
-    private Map<String, Object> at(Map<String, Object> slot, OffsetDateTime start) {
-        Map<String, Object> moved = with(slot, "startsAt", format(start));
-        moved.put("endsAt", format(start.plusHours(2)));
-        return moved;
-    }
-
-    private Map<String, Object> with(Map<String, Object> slot, String field, Object value) {
-        Map<String, Object> changed = new HashMap<>(slot);
-        changed.put(field, value);
-        return changed;
-    }
-
-    private String format(OffsetDateTime time) {
-        return DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(time.truncatedTo(ChronoUnit.SECONDS));
-    }
-
-    private String utc(OffsetDateTime time) {
-        return time.toInstant().toString();
-    }
-
-    private ResponseEntity<Map> putOffering(String key, String offeringId, String title) {
-        return call(HttpMethod.PUT, "/offerings/" + offeringId, key, Map.of("title", title));
-    }
-
-    private ResponseEntity<Map> putSlot(String key, String slotId, Map<String, Object> slot) {
-        return call(HttpMethod.PUT, "/slots/" + slotId, key, slot);
-    }
-
-    private ResponseEntity<Map> get(String path, String key) {
-        return call(HttpMethod.GET, path, key, null);
-    }
-
-    private ResponseEntity<Map> call(HttpMethod method, String path, String key, Object body) {
-        return rest.exchange(java.net.URI.create(rest.getRootUri() + "/api/v1" + path.replace(" ", "%20")),
-                method, json(key, body), Map.class);
-    }
-
-    private ResponseEntity<Object> admin(HttpMethod method, String path, String tenantId, String role, Object body) {
-        HttpHeaders headers = headers(null);
-        headers.set("X-Tenant-Id", tenantId);
-        headers.set("X-EverySale-Roles", role);
-        return rest.exchange("/api/admin/api-keys" + path, method, new HttpEntity<>(body, headers), Object.class);
-    }
-
-    private HttpEntity<Object> json(String key, Object body) {
-        return new HttpEntity<>(body, headers(key));
-    }
-
-    private HttpHeaders headers(String key) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        if (key != null) {
-            headers.setBearerAuth(key);
-        }
-        return headers;
     }
 }
