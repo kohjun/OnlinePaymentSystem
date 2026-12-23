@@ -4,6 +4,8 @@ import com.example.payment.application.service.SellerPayoutTransferGateway;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDate;
+
 @Component
 @ConditionalOnProperty(
         name = "app.payout.transfer.provider",
@@ -23,7 +25,7 @@ public class LedgerOnlySellerPayoutTransferGateway implements SellerPayoutTransf
     }
 
     @Override
-    public TransferResult getStatus(String providerTransferId, String idempotencyKey) {
+    public TransferResult getStatus(String providerTransferId, String idempotencyKey, LocalDate payoutDate) {
         return TransferResult.succeeded(providerTransferId);
     }
 }

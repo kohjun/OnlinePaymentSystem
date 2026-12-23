@@ -124,7 +124,7 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
 
     private static final String TICKET_EVENT = "EVT-CONCERT-VIP";
 
-    enum CheckoutFault { NONE, RESPONSE_LOSS, APPROVAL_COMMIT_FAILURE, WORKER_REPLACEMENT, DATABASE_CRASH, PROCESS_RESTART, REFUND_PROCESS_RESTART, CANCEL_FIRST, SHIPMENT_FIRST, REFUND_BEFORE_PAYOUT, REFUND_DURING_PAYOUT, REFUND_AFTER_PAYOUT, PAYOUT_RESPONSE_LOSS, PAYOUT_PROCESS_RESTART, PAYOUT_RESTART_REFUND, DISPUTE_FIRST, CONFIRM_FIRST, DISPUTE_REFUND_BLOCKED, ORDER_CREATE_FAILURE, CLOSURE_ROLLBACK, AUTHORIZATION_RACE }
+    enum CheckoutFault { NONE, RESPONSE_LOSS, APPROVAL_COMMIT_FAILURE, WORKER_REPLACEMENT, DATABASE_CRASH, PROCESS_RESTART, REFUND_PROCESS_RESTART, CANCEL_FIRST, SHIPMENT_FIRST, REFUND_BEFORE_PAYOUT, REFUND_DURING_PAYOUT, REFUND_AFTER_PAYOUT, PAYOUT_RESPONSE_LOSS, PAYOUT_PROCESS_RESTART, PAYOUT_RESTART_REFUND, PAYOUT_REJECTED, DISPUTE_FIRST, CONFIRM_FIRST, DISPUTE_REFUND_BLOCKED, ORDER_CREATE_FAILURE, CLOSURE_ROLLBACK, AUTHORIZATION_RACE }
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"FAILED", "UNKNOWN"})
@@ -358,6 +358,11 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
             names = {"DISPUTE_FIRST", "CONFIRM_FIRST", "DISPUTE_REFUND_BLOCKED"})
     void disputeResolutionPreservesPayoutGuardsAcrossInstances(CheckoutFault fault) throws Exception {
         runDropPurchase(fault);
+    }
+
+    @Test
+    void rejectedPayoutIsResentOnlyByAnOperatorAfterTheSellerIsApproved() throws Exception {
+        runDropPurchase(CheckoutFault.PAYOUT_REJECTED);
     }
 
     private com.example.recoveryfixture.RecoveryApplicationProcess startChildApplication(boolean recoverRefunds) throws Exception {
@@ -671,7 +676,7 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
                 || fault == CheckoutFault.DISPUTE_REFUND_BLOCKED;
         boolean payoutRace = fault == CheckoutFault.REFUND_BEFORE_PAYOUT
                 || fault == CheckoutFault.REFUND_DURING_PAYOUT || fault == CheckoutFault.REFUND_AFTER_PAYOUT
-                || isPayoutRecovery(fault);
+                || fault == CheckoutFault.PAYOUT_REJECTED || isPayoutRecovery(fault);
         if (replaceWorker) {
             originalTaskQueue = temporalProperties.getTaskQueue();
             temporalProperties.setTaskQueue("recovery-replacement-" + UUID.randomUUID());
@@ -1136,7 +1141,8 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
 
     private void racePayoutAndAdminRefund(CheckoutFault fault, HttpHeaders buyer, HttpHeaders seller,
                                         HttpHeaders admin, String sellerId, String orderId, String productId) throws Exception {
-        if (!isPayoutRecovery(fault)) {
+        if (fault == CheckoutFault.PAYOUT_REJECTED) PAYOUT_SELLER_STATUS.set("APPROVAL_REQUIRED");
+        else if (!isPayoutRecovery(fault)) {
             peerApplication = startChildApplication(true);
             assertTrue(childApplication.pid() != peerApplication.pid());
         }
@@ -1156,6 +1162,10 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
         String releasePath = "/api/sellers/" + sellerId + "/payouts/" + payout.getPayoutId() + "/release";
         String refundPath = "/api/admin/payments/" + order.getPaymentId() + "/refund";
         Map<String, Object> refundBody = Map.of("idempotencyKey", "admin-refund-" + orderId, "reason", "Payout race drill");
+        if (fault == CheckoutFault.PAYOUT_REJECTED) {
+            resendRejectedPayout(seller, admin, sellerId, payout.getPayoutId(), releasePath);
+            return;
+        }
         if (isPayoutRecovery(fault)) {
             recoverCommittedPayout(fault, admin, orderId, productId, payout.getPayoutId(), releasePath, refundPath, refundBody);
             return;
@@ -1229,6 +1239,106 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS));
         }
+    }
+
+    private void resendRejectedPayout(HttpHeaders seller, HttpHeaders admin, String sellerId,
+                                      String payoutId, String releasePath) throws Exception {
+        String queue = "/api/admin/operations/queues";
+        String resendPath = queue + "/payoutRejected/items/" + payoutId + "/actions/resendPayout";
+        java.util.function.IntSupplier transfers = () -> jdbc.queryForObject(
+                "select count(*) from seller_payout_transfers where payout_id=?", Integer.class, payoutId);
+
+        // 심사가 끝나지 않은 셀러에게는 요청을 만들지도, 토스에 보내지도 않는다.
+        var blocked = requestAt(port, "POST", releasePath, admin, Map.of());
+        assertEquals(HttpStatus.CONFLICT, blocked.getStatusCode(), blocked.getBody());
+        assertTrue(blocked.getBody().contains("PAYOUT_SELLER_NOT_APPROVED"), blocked.getBody());
+        assertEquals(0, PAYOUT_SUBMIT_CALLS.get());
+        assertEquals(0, transfers.getAsInt());
+
+        // 계좌를 바꾸면 새 refSellerId로 새 셀러를 등록한다. 흉내 서버는 재사용을 거절한다.
+        String firstSeller = jdbc.queryForObject(
+                "select provider_seller_id from seller_payout_accounts where seller_id=?", String.class, sellerId);
+        PAYOUT_SELLER_STATUS.set("PARTIALLY_APPROVED");
+        post("/api/c2c/seller/payout-account", seller, Map.of("accountRef", "stub-account-changed-" + sellerId,
+                "bankCode", "E2E", "bankName", "Stub Bank", "accountHolderName", "E2E Seller",
+                "accountLast4", "5678", "accountNumber", "110-222-335678"), String.class, HttpStatus.OK);
+        post("/api/sellers/moderation/" + sellerId + "/payout-account", admin,
+                Map.of("approved", true, "note", "Changed account review"), String.class, HttpStatus.OK);
+        String currentSeller = jdbc.queryForObject(
+                "select provider_seller_id from seller_payout_accounts where seller_id=?", String.class, sellerId);
+        org.junit.jupiter.api.Assertions.assertNotEquals(firstSeller, currentSeller);
+        assertEquals("110222335678", PAYOUT_SELLERS.get(currentSeller));
+        assertEquals(2, PAYOUT_SELLER_REFS.size());
+
+        // 부분 승인 셀러는 최근 7일에 나간 금액까지 더해 한도 안에서만 보낸다.
+        String earlier = "PAYOUT-EARLIER-" + sellerId;
+        jdbc.update("insert into seller_payouts (payout_id, seller_id, source_type, source_id, gross_amount, platform_fee,"
+                + " net_amount, status, created_at, released_at)"
+                + " values (?, ?, 'TEST', ?, 9999999, 0, 9999999, 'RELEASED', now(), now())", earlier, sellerId, earlier);
+        jdbc.update("insert into seller_payout_transfers (transfer_id, payout_id, idempotency_key, amount, currency, status,"
+                + " provider, payout_date, created_at, updated_at, completed_at)"
+                + " values (?, ?, ?, 9999999, 'KRW', 'SUCCEEDED', 'TOSS_PAYOUTS', current_date, now(), now(), now())",
+                "T-" + earlier, earlier, "seller-payout:" + earlier);
+        var limited = requestAt(port, "POST", releasePath, admin, Map.of());
+        assertEquals(HttpStatus.CONFLICT, limited.getStatusCode(), limited.getBody());
+        assertTrue(limited.getBody().contains("PAYOUT_SELLER_LIMIT_EXCEEDED"), limited.getBody());
+        assertEquals(0, PAYOUT_SUBMIT_CALLS.get());
+        assertEquals(0, transfers.getAsInt());
+        jdbc.update("update seller_payout_transfers set payout_date = current_date - 9, completed_at = now() - interval '9 days'"
+                + " where payout_id = ?", earlier);
+
+        REJECT_NEXT_PAYOUT.set("EXCEEDED_PAYOUT_BALANCE_AMOUNT");
+        requestAt(port, "POST", releasePath, admin, Map.of());
+        assertEquals(java.util.List.of("EXCEEDED_PAYOUT_BALANCE_AMOUNT"), java.util.List.copyOf(PAYOUT_REJECTIONS));
+        assertEquals("FAILED", jdbc.queryForObject(
+                "select status from seller_payout_transfers where payout_id=?", String.class, payoutId));
+        assertEquals(SellerPayoutStatus.READY_FOR_RELEASE, payoutRepository.findById(payoutId).orElseThrow().getStatus());
+
+        // 거절된 송금은 지급 요청을 다시 눌러도 나가지 않는다. 운영자가 사유를 남겨야만 새 송금이 된다.
+        var repeated = requestAt(port, "POST", releasePath, admin, Map.of());
+        assertFalse(repeated.getStatusCode().is5xxServerError(), repeated.getBody());
+        assertEquals(1, PAYOUT_SUBMIT_CALLS.get());
+        assertTrue(requestAt(port, "GET", queue, admin, Map.of()).getBody().contains("EXCEEDED_PAYOUT_BALANCE_AMOUNT"));
+        assertEquals(HttpStatus.FORBIDDEN, requestAt(port, "POST", resendPath, seller, Map.of("note", "셀러가 요청")).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, requestAt(port, "POST", resendPath, admin, Map.of("note", " ")).getStatusCode());
+        assertEquals(1, PAYOUT_SUBMIT_CALLS.get());
+
+        // 재송금 응답을 잃으면 결과를 모르는 송금이다. 다시 보내지 않고 조회로만 확정한다.
+        DROP_PAYOUT_RESPONSE.set(true);
+        requestAt(port, "POST", resendPath, admin, Map.of("note", "잔액을 채웠습니다"));
+        assertEquals(2, PAYOUT_SUBMIT_CALLS.get());
+        assertEquals("UNKNOWN", jdbc.queryForObject(
+                "select status from seller_payout_transfers where payout_id=? and superseded_at is null", String.class, payoutId));
+        assertFalse(requestAt(port, "POST", resendPath, admin, Map.of("note", "다시 시도")).getStatusCode().is2xxSuccessful());
+        assertEquals(2, PAYOUT_SUBMIT_CALLS.get());
+
+        // 같은 기간의 다른 송금 때문에 결과가 여러 페이지로 나뉘어도 끝까지 읽어 찾는다.
+        String resendKey = "seller-payout:" + payoutId + ":r2";
+        var created = PAYOUTS.get(resendKey);
+        assertNotNull(created, "Resend must use its own reference: " + PAYOUTS.keySet());
+        for (int i = 0; i < 5; i++) {
+            Map<String, Object> other = new java.util.HashMap<>(created);
+            // 조회 순서상 앞에 오게 해 찾는 송금을 마지막 페이지로 민다.
+            other.put("payoutId", "payout--" + i);
+            other.put("refPayoutId", "unrelated-" + i);
+            PAYOUTS.put("unrelated-" + i, other);
+        }
+        PAYOUT_MAX_PAGE_SIZE.set(2);
+        int lookups = PAYOUT_LOOKUP_CALLS.get();
+        peerApplication = startChildApplication(false, true);
+        awaitPayoutRecoveryCondition(() -> payoutRepository.findById(payoutId).orElseThrow().getStatus() == SellerPayoutStatus.RELEASED,
+                "Paged lookup did not recover the resent payout");
+        assertTrue(PAYOUT_LOOKUP_CALLS.get() - lookups >= 3);
+        assertEquals(2, PAYOUT_SUBMIT_CALLS.get());
+        assertEquals(1, PAYOUT_REJECTIONS.size(), PAYOUT_REJECTIONS.toString());
+        assertEquals(2, transfers.getAsInt());
+        var audit = jdbc.queryForMap("select status, resent_by, resend_note from seller_payout_transfers"
+                + " where payout_id=? and superseded_at is not null", payoutId);
+        assertEquals("FAILED", audit.get("status"));
+        assertEquals("잔액을 채웠습니다", audit.get("resend_note"));
+        assertEquals(admin.getFirst("X-EverySale-User-Id"), audit.get("resent_by"));
+        assertEquals(created.get("payoutId"), jdbc.queryForObject(
+                "select provider_transfer_id from seller_payout_transfers where payout_id=? and superseded_at is null", String.class, payoutId));
     }
 
     private boolean isPayoutRecovery(CheckoutFault fault) {

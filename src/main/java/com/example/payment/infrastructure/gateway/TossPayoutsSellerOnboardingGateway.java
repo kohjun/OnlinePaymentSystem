@@ -73,12 +73,22 @@ public class TossPayoutsSellerOnboardingGateway implements SellerOnboardingGatew
         Map<String, Object> body = buildSellerPayload(request);
         try {
             String encrypted = jweCodec.encrypt(body, properties.getSecurityKey());
-            HttpEntity<String> entity = new HttpEntity<>(encrypted, buildEncryptedHeaders());
+            HttpHeaders headers = buildEncryptedHeaders();
+            // 응답을 잃고 같은 계좌를 다시 등록해도 셀러가 두 번 만들어지지 않게 한다.
+            headers.set("Idempotency-Key", "seller-register:" + request.refSellerId());
+            HttpEntity<String> entity = new HttpEntity<>(encrypted, headers);
             String url = stripTrailingSlash(properties.getBaseUrl()) + "/v2/sellers";
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.POST, entity, String.class);
             return parseSellerResponse(response.getBody(), request.refSellerId(), ProviderSellerStatus.APPROVAL_REQUIRED);
         } catch (HttpStatusCodeException e) {
-            return parseErrorResponse(e.getResponseBodyAsString(), request.refSellerId(), "HTTP_" + e.getStatusCode().value());
+            SellerOnboardingResult error = parseErrorResponse(
+                    e.getResponseBodyAsString(), request.refSellerId(), "HTTP_" + e.getStatusCode().value());
+            if (isReviewResult(e)) {
+                return error;
+            }
+            // 서버 오류나 처리 중 응답은 심사 결과가 아니다. 미등록으로 두고 같은 참조값으로 다시 등록한다.
+            return new SellerOnboardingResult(false, PROVIDER_NAME, null, request.refSellerId(),
+                    ProviderSellerStatus.UNREGISTERED, error.errorCode(), error.errorMessage());
         } catch (RuntimeException e) {
             log.warn("Failed to register seller on Toss /v2/sellers: refSellerId={}, reason={}",
                     request.refSellerId(), e.getMessage());
@@ -117,6 +127,12 @@ public class TossPayoutsSellerOnboardingGateway implements SellerOnboardingGatew
             return new SellerOnboardingResult(false, PROVIDER_NAME, providerSellerId, null,
                     ProviderSellerStatus.UNREGISTERED, "TOSS_SELLER_STATUS_ERROR", e.getMessage());
         }
+    }
+
+    private static boolean isReviewResult(HttpStatusCodeException e) {
+        int status = e.getStatusCode().value();
+        return e.getStatusCode().is4xxClientError()
+                && status != 401 && status != 403 && status != 408 && status != 409 && status != 422 && status != 429;
     }
 
     private Map<String, Object> buildSellerPayload(SellerOnboardingRequest request) {
@@ -175,8 +191,7 @@ public class TossPayoutsSellerOnboardingGateway implements SellerOnboardingGatew
         String code = defaultCode;
         String message = "Toss seller onboarding failed";
         try {
-            JsonNode root = jweCodec.decryptEnvelope(rawBody, properties.getSecurityKey());
-            JsonNode body = root.has("entityBody") ? root.get("entityBody") : root;
+            JsonNode body = jweCodec.decryptError(rawBody, properties.getSecurityKey());
             String parsedCode = safeText(body, "code");
             String parsedMessage = safeText(body, "message");
             if (parsedCode != null) {

@@ -3,6 +3,7 @@ package com.example.payment.presentation.error;
 import com.example.payment.application.service.AmountMismatchException;
 import com.example.payment.application.service.IdempotencyConflictException;
 import com.example.payment.application.service.MarketplaceCheckoutException;
+import com.example.payment.application.service.PayoutTransferBlockedException;
 import com.example.payment.domain.exception.DomainException;
 import com.example.payment.infrastructure.tenancy.TenantContext;
 import com.example.payment.infrastructure.util.ResourceReservationInfrastructureException;
@@ -30,6 +31,11 @@ public class ApiExceptionHandler {
     @ExceptionHandler(com.example.payment.application.service.CommerceSettlementBlockedException.class)
     ProblemDetail settlementBlocked(com.example.payment.application.service.CommerceSettlementBlockedException exception) {
         return problem(HttpStatus.CONFLICT, "REFUND_VERIFICATION_REQUIRED", exception.getMessage(), false);
+    }
+
+    @ExceptionHandler(PayoutTransferBlockedException.class)
+    ProblemDetail payoutBlocked(PayoutTransferBlockedException exception) {
+        return problem(HttpStatus.CONFLICT, exception.getCode(), exception.getMessage(), false);
     }
 
     @ExceptionHandler(AmountMismatchException.class)

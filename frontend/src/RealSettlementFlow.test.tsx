@@ -182,6 +182,45 @@ describe('Real payment method, virtual account recovery, and structured settleme
     expect((await axe(container)).violations).toEqual([]);
   });
 
+  it('leaves a rejected transfer to the operator instead of offering the seller another request', async () => {
+    mockApi.sellerPayoutAccount.mockResolvedValue({
+      payoutAccountId: 'PA-1',
+      sellerId: 'SELLER-1',
+      accountRef: 'tok_088_1',
+      bankCode: '088',
+      bankName: '신한은행',
+      accountHolderName: '김판매',
+      accountLast4: '9012',
+      businessType: 'INDIVIDUAL',
+      providerSellerId: 'ts_1',
+      providerSellerStatus: 'APPROVED',
+      status: 'VERIFIED',
+    });
+    const payout = {
+      sellerId: 'SELLER-1',
+      sourceType: 'MARKETPLACE_ORDER',
+      sourceId: 'MORD-1',
+      grossAmount: 100000,
+      platformFee: 10000,
+      netAmount: 85480,
+      status: 'READY_FOR_RELEASE',
+      createdAt: '2026-11-16T01:00:00Z',
+    };
+    mockApi.sellerPayouts.mockResolvedValue([
+      { ...payout, payoutId: 'PO-REJECTED', transferStatus: 'FAILED' },
+      { ...payout, payoutId: 'PO-NEW' },
+    ]);
+    mockApi.sellerStatements.mockResolvedValue([]);
+    mockApi.sandboxStatus.mockResolvedValue({ enabled: false });
+
+    const { container } = render(<SellerSettlements sellerId="SELLER-1" notify={() => undefined} />);
+
+    expect(await screen.findByText(/송금이 거절되어 운영자가 확인하고 있습니다/)).toBeInTheDocument();
+    // 아직 보낸 적 없는 정산 한 건에만 요청 버튼이 남는다.
+    expect(screen.getAllByRole('button', { name: '정산 지급 요청' })).toHaveLength(1);
+    expect((await axe(container)).violations).toEqual([]);
+  });
+
   it('opens the account form when a verified account cannot be registered without its number', async () => {
     mockApi.sellerPayoutAccount.mockResolvedValue({
       payoutAccountId: 'PA-1',

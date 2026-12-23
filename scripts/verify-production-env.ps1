@@ -23,6 +23,7 @@ $requiredVariables = @(
     "TOSS_WEBHOOK_PATH_TOKEN",
     "PAYOUT_TRANSFER_PROVIDER",
     "PAYOUT_TRANSFER_ADAPTER_ENABLED",
+    "PAYOUT_ACCOUNT_ENCRYPTION_KEY",
     "MEDIA_STORAGE_PROVIDER",
     "MEDIA_S3_BUCKET",
     "MEDIA_S3_REGION",
@@ -93,6 +94,29 @@ if ($values["PAYOUT_TRANSFER_ADAPTER_ENABLED"] -and $values["PAYOUT_TRANSFER_ADA
 }
 if ($values["PAYOUT_TRANSFER_PROVIDER"] -match '(?i)(LEDGER_ONLY|IMPLEMENTED_PROVIDER_NAME|replace)') {
     $errors.Add("PAYOUT_TRANSFER_PROVIDER must name an implemented external gateway bean.")
+}
+if ($values["PAYOUT_TRANSFER_PROVIDER"] -eq "TOSS_PAYOUTS") {
+    foreach ($name in @("PAYOUT_TOSS_SECRET_KEY", "PAYOUT_TOSS_SECURITY_KEY", "PAYOUT_TOSS_MODE")) {
+        $values[$name] = Get-RequiredEnvironmentValue -Name $name
+    }
+    if ($values["PAYOUT_TOSS_SECRET_KEY"] -and
+        ($values["PAYOUT_TOSS_SECRET_KEY"] -cnotmatch '^live_g?sk_[0-9A-Za-z_]+$' -or
+         $values["PAYOUT_TOSS_SECRET_KEY"] -match '(?i)replace')) {
+        $errors.Add("PAYOUT_TOSS_SECRET_KEY must be a Toss live secret key (live_sk_) in production.")
+    }
+    if ($values["PAYOUT_TOSS_SECURITY_KEY"] -and $values["PAYOUT_TOSS_SECURITY_KEY"] -notmatch '^[0-9a-fA-F]{64}$') {
+        $errors.Add("PAYOUT_TOSS_SECURITY_KEY must be the 64-character hexadecimal Toss API security key.")
+    }
+    if ($values["PAYOUT_TOSS_MODE"] -and $values["PAYOUT_TOSS_MODE"] -ne "live") {
+        $errors.Add("PAYOUT_TOSS_MODE must be live in production.")
+    }
+    if ($values["PAYOUT_ACCOUNT_ENCRYPTION_KEY"] -and
+        $values["PAYOUT_ACCOUNT_ENCRYPTION_KEY"] -eq $values["PAYOUT_TOSS_SECURITY_KEY"]) {
+        $errors.Add("PAYOUT_ACCOUNT_ENCRYPTION_KEY must differ from PAYOUT_TOSS_SECURITY_KEY.")
+    }
+}
+if ($values["PAYOUT_ACCOUNT_ENCRYPTION_KEY"] -and $values["PAYOUT_ACCOUNT_ENCRYPTION_KEY"] -notmatch '^[0-9a-fA-F]{64}$') {
+    $errors.Add("PAYOUT_ACCOUNT_ENCRYPTION_KEY must contain 64 hexadecimal characters.")
 }
 if ($values["MEDIA_STORAGE_PROVIDER"] -ne "S3") {
     $errors.Add("MEDIA_STORAGE_PROVIDER must be S3 in production.")

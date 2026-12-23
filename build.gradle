@@ -140,6 +140,7 @@ tasks.register('integrationTest', Test) {
             'twoApplicationInstancesSerializeCancellationAndShipment',
             'twoApplicationInstancesReconcilePayoutAndAdminRefund',
             'committedPayoutRecoversByLookupWithoutResubmission',
+            'rejectedPayoutIsResentOnlyByAnOperatorAfterTheSellerIsApproved',
             'disputeResolutionPreservesPayoutGuardsAcrossInstances',
             'noAuthorizationProofReleasesFailedCheckoutAtomically',
             'winnerCheckoutCompletesThroughTemporalTossAndPayoutLedger',

@@ -2,6 +2,8 @@ package com.example.payment.application.service;
 
 import com.example.payment.infrastructure.persistence.redis.repository.CacheService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.mock.env.MockEnvironment;
 
@@ -348,6 +350,69 @@ class DistributionReadinessServiceTest {
         assertEquals("FAIL", check.status());
         assertTrue(check.blocking());
         assertTrue(check.message().contains("not verified"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "live_sk_abc,live,true",
+            "live_gsk_abc,live,true",
+            "test_sk_abc,live,false",
+            "live_ck_abc,live,false",
+            "live_sk_abc,test,false",
+            "'',live,false"
+    })
+    void tossPayoutsNeedLiveCredentialsInProduction(String secretKey, String mode, boolean allowed) {
+        var check = productionCheck("seller-payout-live-credentials", tossPayoutsEnvironment()
+                .withProperty("app.payout.transfer.toss.secret-key", secretKey)
+                .withProperty("app.payout.transfer.toss.mode", mode));
+
+        assertEquals(allowed ? "PASS" : "FAIL", check.status());
+        assertEquals(!allowed, check.blocking());
+        assertTrue(secretKey.isEmpty() || !check.message().contains(secretKey));
+    }
+
+    @Test
+    void tossPayoutsNeedAWellFormedSecurityKeyInProduction() {
+        var check = productionCheck("seller-payout-live-credentials", tossPayoutsEnvironment()
+                .withProperty("app.payout.transfer.toss.security-key", "replace_with_64_hex_security_key"));
+
+        assertEquals("FAIL", check.status());
+        assertTrue(check.blocking());
+    }
+
+    @Test
+    void payoutAccountKeyMustBeSeparateFromTheTossKeyInProduction() {
+        String check = "seller-payout-account-encryption";
+
+        assertTrue(productionCheck(check, tossPayoutsEnvironment()).blocking());
+        assertTrue(productionCheck(check, tossPayoutsEnvironment()
+                .withProperty("app.payout.account-encryption-key", "short")).blocking());
+        assertTrue(productionCheck(check, tossPayoutsEnvironment()
+                .withProperty("app.payout.account-encryption-key", "CD".repeat(32))).blocking());
+        assertEquals("PASS", productionCheck(check, tossPayoutsEnvironment()
+                .withProperty("app.payout.account-encryption-key", "ab".repeat(32))).status());
+    }
+
+    @Test
+    void payoutCalendarCoverageIsReportedWithoutBlocking() {
+        assertFalse(productionCheck("seller-payout-business-calendar", tossPayoutsEnvironment()).blocking());
+    }
+
+    private MockEnvironment tossPayoutsEnvironment() {
+        return baseEnvironment()
+                .withProperty("app.distribution.mode", "PRODUCTION")
+                .withProperty("app.payout.transfer.provider", "TOSS_PAYOUTS")
+                .withProperty("app.payout.transfer.toss.secret-key", "live_sk_abc")
+                .withProperty("app.payout.transfer.toss.security-key", "cd".repeat(32))
+                .withProperty("app.payout.transfer.toss.mode", "live");
+    }
+
+    private DistributionReadinessService.ReadinessCheck productionCheck(String id, MockEnvironment environment) {
+        return new DistributionReadinessService(mock(CacheService.class), environment, payoutGatewayProvider)
+                .evaluate().checks().stream()
+                .filter(candidate -> id.equals(candidate.id()))
+                .findFirst()
+                .orElseThrow();
     }
 
     @Test

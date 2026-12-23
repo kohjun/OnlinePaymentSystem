@@ -35,7 +35,7 @@ const metadataLabels: Record<string, string> = {
   sourceType: '원천 유형', sourceId: '원천 ID', grossAmount: '총액', platformFee: '플랫폼 수수료',
   pgFee: 'PG 수수료', feeVat: '수수료 부가세', netAmount: '실정산액', paymentMethod: '결제수단',
   scheduleType: '정산방식', businessType: '사업자유형', providerSellerId: 'Toss 셀러 ID',
-  providerSellerStatus: 'Toss KYC'
+  providerSellerStatus: 'Toss KYC', transferAttempt: '송금 시도', transferReference: '송금 참조'
 };
 
 export function AdminOperations({ close, notify }: { close: () => void; notify: Notify }) {

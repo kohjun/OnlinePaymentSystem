@@ -253,7 +253,8 @@ public class TossWebhookService {
             // 송금 응답을 잃은 건은 이벤트의 ID로 찾아본다. 참조값이 다른 답은 게이트웨이와 observe가 거른다.
             lookupId = providerTransferId;
         }
-        SellerPayoutTransferGateway.TransferResult result = gateway.getStatus(lookupId, transfer.getIdempotencyKey());
+        SellerPayoutTransferGateway.TransferResult result = gateway.getStatus(
+                lookupId, transfer.getIdempotencyKey(), transfer.lookupDate());
         if (result == null || result.status() == null || result.status() == PayoutTransferStatus.UNKNOWN) {
             throw new IllegalStateException("Payout status is not confirmed by the provider: " + event.getEventId());
         }

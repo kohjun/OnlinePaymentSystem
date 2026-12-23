@@ -10,7 +10,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -110,6 +112,40 @@ class SellerPayoutServiceTest {
 
         assertEquals(SellerPayoutStatus.RELEASED, response.getStatus());
         verify(payoutTransferCoordinator).transfer(payout);
+    }
+
+    @Test
+    void resendNeedsAReadyPayoutAndAReason() {
+        SellerPayout payout = SellerPayout.builder().payoutId("PAYOUT-1").sellerId("SELLER-1")
+                .netAmount(new BigDecimal("90000")).status(SellerPayoutStatus.READY_FOR_RELEASE).build();
+        when(repository.findById("PAYOUT-1")).thenReturn(Optional.of(payout));
+
+        assertThrows(IllegalArgumentException.class, () -> service.resendRejectedPayout("PAYOUT-1", "OPS-1", " "));
+        payout.setStatus(SellerPayoutStatus.DISPUTED);
+        assertThrows(IllegalArgumentException.class, () -> service.resendRejectedPayout("PAYOUT-1", "OPS-1", "확인"));
+        verify(payoutTransferCoordinator, never()).resendRejected(any(), any(), any());
+
+        payout.setStatus(SellerPayoutStatus.READY_FOR_RELEASE);
+        service.resendRejectedPayout("PAYOUT-1", "OPS-1", " 잔액을 채웠습니다. ");
+        verify(payoutTransferCoordinator).resendRejected(payout, "OPS-1", "잔액을 채웠습니다.");
+    }
+
+    @Test
+    void blockedPayoutDoesNotStopTheRestOfTheScheduledRun() {
+        SellerPayout blocked = SellerPayout.builder().payoutId("PAYOUT-1").sellerId("SELLER-1")
+                .status(SellerPayoutStatus.READY_FOR_RELEASE).build();
+        SellerPayout ready = SellerPayout.builder().payoutId("PAYOUT-2").sellerId("SELLER-2")
+                .status(SellerPayoutStatus.READY_FOR_RELEASE).build();
+        when(payoutAccountRepository.existsBySellerIdAndStatus(any(), any())).thenReturn(true);
+        when(repository.findByStatusAndScheduledPayoutDateLessThanEqualOrderByCreatedAtAsc(any(), any()))
+                .thenReturn(List.of(blocked, ready));
+        when(repository.findById("PAYOUT-2")).thenReturn(Optional.of(ready));
+        when(payoutTransferCoordinator.transfer(blocked)).thenThrow(
+                new PayoutTransferBlockedException("PAYOUT_SELLER_NOT_APPROVED", "심사 중"));
+
+        assertEquals(1, service.releaseDueScheduledPayouts(LocalDate.of(2026, 11, 20)));
+
+        verify(payoutTransferCoordinator).transfer(ready);
     }
 
     @Test

@@ -9,6 +9,8 @@ import com.example.payment.domain.model.marketplace.SellerVerificationStatus;
 import com.example.payment.domain.repository.SellerPayoutAccountRepository;
 import com.example.payment.domain.repository.SellerProfileRepository;
 import com.example.payment.infrastructure.gateway.TossPayoutsProperties;
+import com.example.payment.infrastructure.security.PayoutAccountNumberCipher;
+import com.example.payment.infrastructure.security.PayoutAccountNumberCipherTest;
 import com.example.payment.presentation.dto.request.ReviewSellerPayoutAccountRequest;
 import com.example.payment.presentation.dto.request.SubmitSellerPayoutAccountRequest;
 import com.example.payment.presentation.dto.response.SellerPayoutAccountResponse;
@@ -26,6 +28,8 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,11 +42,15 @@ import static org.mockito.Mockito.when;
 
 class SellerPayoutAccountServiceTest {
 
+    private static final String ACCOUNT_KEY = "ab".repeat(32);
+    private static final String TOSS_KEY = "cd".repeat(32);
+
     private final SellerPayoutAccountRepository payoutAccountRepository = mock(SellerPayoutAccountRepository.class);
     private final SellerProfileRepository sellerProfileRepository = mock(SellerProfileRepository.class);
     private final SellerPayoutAccountService service = new SellerPayoutAccountService(
             payoutAccountRepository,
-            sellerProfileRepository
+            sellerProfileRepository,
+            new PayoutAccountNumberCipher(ACCOUNT_KEY, tossProperties())
     );
 
     @Test
@@ -231,12 +239,84 @@ class SellerPayoutAccountServiceTest {
         verify(sellerProfileRepository, never()).findByOwnerUserId(any());
     }
 
+    @Test
+    void everySubmissionGetsANewProviderReference() {
+        SellerPayoutAccount account = submitted("110-456-789012");
+        String first = account.getRefSellerId();
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
+
+        service.submitForOwner("USER-1", "CUST-1", submission("110-999-000000"));
+
+        // 토스는 7~20자만 받고, 삭제한 셀러의 참조값도 다시 받지 않는다.
+        assertTrue(first.matches("[A-Z0-9]{7,20}"), first);
+        assertTrue(account.getRefSellerId().matches("[A-Z0-9]{7,20}"), account.getRefSellerId());
+        assertNotEquals(first, account.getRefSellerId());
+    }
+
+    @Test
+    void lostRegistrationIsRetriedWithTheSameProviderReference() {
+        SellerOnboardingGateway gateway = connectOnboardingGateway();
+        SellerPayoutAccount account = submitted("110-456-789012");
+        account.setStatus(SellerPayoutAccountStatus.VERIFIED);
+        String reference = account.getRefSellerId();
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
+        when(gateway.registerSeller(any())).thenReturn(
+                new SellerOnboardingGateway.SellerOnboardingResult(false, "TOSS_PAYOUTS", null, reference,
+                        ProviderSellerStatus.UNREGISTERED, "HTTP_503", "unavailable"),
+                new SellerOnboardingGateway.SellerOnboardingResult(true, "TOSS_PAYOUTS", "ts_1", reference,
+                        ProviderSellerStatus.APPROVAL_REQUIRED, null, null));
+
+        service.syncOnboardingStatus("SELLER-1");
+        SellerPayoutAccountResponse response = service.syncOnboardingStatus("SELLER-1");
+
+        assertEquals("ts_1", response.getProviderSellerId());
+        ArgumentCaptor<SellerOnboardingGateway.SellerOnboardingRequest> sent =
+                ArgumentCaptor.forClass(SellerOnboardingGateway.SellerOnboardingRequest.class);
+        verify(gateway, org.mockito.Mockito.times(2)).registerSeller(sent.capture());
+        assertTrue(sent.getAllValues().stream().allMatch(request -> reference.equals(request.refSellerId())));
+    }
+
+    @Test
+    void accountNumberOfTheOldFormatMovesToTheDedicatedKey() {
+        SellerPayoutAccount account = account(SellerPayoutAccountStatus.VERIFIED);
+        account.setAccountNumberCiphertext(PayoutAccountNumberCipherTest.legacyCiphertext("110456789012", TOSS_KEY));
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
+
+        assertTrue(service.reencryptAccountNumber("SELLER-1"));
+
+        String moved = account.getAccountNumberCiphertext();
+        assertTrue(moved.startsWith("v2:"));
+        assertEquals("110456789012",
+                new PayoutAccountNumberCipher(ACCOUNT_KEY, new TossPayoutsProperties()).decrypt(moved));
+        assertTrue(service.reencryptAccountNumber("SELLER-1"));
+        verify(payoutAccountRepository).save(account);
+    }
+
+    @Test
+    void unreadableAccountNumberIsLeftForTheSellerToEnterAgain() {
+        SellerPayoutAccount account = account(SellerPayoutAccountStatus.VERIFIED);
+        String unreadable = PayoutAccountNumberCipherTest.legacyCiphertext("110456789012", "ef".repeat(32));
+        account.setAccountNumberCiphertext(unreadable);
+        when(payoutAccountRepository.findBySellerIdForUpdate("SELLER-1")).thenReturn(Optional.of(account));
+
+        assertFalse(service.reencryptAccountNumber("SELLER-1"));
+
+        assertEquals(unreadable, account.getAccountNumberCiphertext());
+        verify(payoutAccountRepository, never()).save(any());
+    }
+
+    private static TossPayoutsProperties tossProperties() {
+        TossPayoutsProperties properties = new TossPayoutsProperties();
+        properties.setSecurityKey(TOSS_KEY);
+        return properties;
+    }
+
     @SuppressWarnings("unchecked")
     private SellerOnboardingGateway connectOnboardingGateway() {
         SellerOnboardingGateway gateway = mock(SellerOnboardingGateway.class);
         ObjectProvider<SellerOnboardingGateway> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(gateway);
-        service.setOnboardingDependencies(provider, new TossPayoutsProperties());
+        service.setOnboardingDependencies(provider);
         return gateway;
     }
 

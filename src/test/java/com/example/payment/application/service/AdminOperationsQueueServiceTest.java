@@ -16,6 +16,7 @@ import com.example.payment.domain.model.marketplace.SellerPayout;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccount;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccountStatus;
 import com.example.payment.domain.model.marketplace.SellerPayoutStatus;
+import com.example.payment.domain.model.marketplace.SellerPayoutTransfer;
 import com.example.payment.domain.model.marketplace.SellerProfile;
 import com.example.payment.domain.model.marketplace.SellerVerificationStatus;
 import com.example.payment.domain.model.payment.PaymentStatus;
@@ -25,6 +26,7 @@ import com.example.payment.domain.repository.MarketplaceReportRepository;
 import com.example.payment.domain.repository.PaymentRecordRepository;
 import com.example.payment.domain.repository.SellerPayoutAccountRepository;
 import com.example.payment.domain.repository.SellerPayoutRepository;
+import com.example.payment.domain.repository.SellerPayoutTransferRepository;
 import com.example.payment.domain.repository.SellerProfileRepository;
 import com.example.payment.presentation.dto.response.AdminOperationsQueueResponse;
 import org.junit.jupiter.api.Test;
@@ -36,6 +38,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -50,6 +53,7 @@ class AdminOperationsQueueServiceTest {
     private final MarketplaceOrderRepository orderRepository = mock(MarketplaceOrderRepository.class);
     private final PaymentRecordRepository paymentRecordRepository = mock(PaymentRecordRepository.class);
     private final SellerPayoutRepository payoutRepository = mock(SellerPayoutRepository.class);
+    private final SellerPayoutTransferRepository payoutTransferRepository = mock(SellerPayoutTransferRepository.class);
     private final AdminOperationsQueueService service = new AdminOperationsQueueService(
             listingRepository,
             sellerProfileRepository,
@@ -57,7 +61,8 @@ class AdminOperationsQueueServiceTest {
             reportRepository,
             orderRepository,
             paymentRecordRepository,
-            payoutRepository
+            payoutRepository,
+            payoutTransferRepository
     );
 
     @Test
@@ -147,8 +152,24 @@ class AdminOperationsQueueServiceTest {
         when(orderRepository.findByStatusOrderByUpdatedAtAsc(eq(MarketplaceOrderStatus.PARTIALLY_REFUNDED), any(Pageable.class)))
                 .thenReturn(List.of(order("MORD-3", MarketplaceOrderStatus.PARTIALLY_REFUNDED, now.minusHours(2))));
 
-        when(payoutRepository.countByStatus(SellerPayoutStatus.READY_FOR_RELEASE)).thenReturn(2L);
-        when(payoutRepository.findByStatusOrderByCreatedAtAsc(eq(SellerPayoutStatus.READY_FOR_RELEASE), any(Pageable.class)))
+        when(payoutRepository.countResendRequired()).thenReturn(1L);
+        when(payoutRepository.findResendRequired(any(Pageable.class))).thenReturn(List.of(SellerPayout.builder()
+                .payoutId("PAYOUT-REJECTED-1")
+                .sellerId("SELLER-1")
+                .netAmount(new BigDecimal("45000"))
+                .status(SellerPayoutStatus.READY_FOR_RELEASE)
+                .createdAt(now.minusHours(2))
+                .build()));
+        when(payoutTransferRepository.findCurrentByPayoutIdIn(List.of("PAYOUT-REJECTED-1"))).thenReturn(List.of(
+                SellerPayoutTransfer.builder()
+                        .payoutId("PAYOUT-REJECTED-1")
+                        .idempotencyKey("seller-payout:PAYOUT-REJECTED-1")
+                        .failureReason("EXCEEDED_PAYOUT_BALANCE_AMOUNT: 잔액 부족")
+                        .attemptCount(1)
+                        .build()));
+
+        when(payoutRepository.countReleasable()).thenReturn(2L);
+        when(payoutRepository.findReleasable(any(Pageable.class)))
                 .thenReturn(List.of(SellerPayout.builder()
                         .payoutId("PAYOUT-READY-1")
                         .sellerId("SELLER-1")
@@ -178,8 +199,8 @@ class AdminOperationsQueueServiceTest {
         AdminOperationsQueueResponse response = service.getQueues(3);
 
         assertNotNull(response.getGeneratedAt());
-        assertEquals(12L, response.getTotalOpen());
-        assertEquals(11, response.getQueues().size());
+        assertEquals(13L, response.getTotalOpen());
+        assertEquals(12, response.getQueues().size());
         assertEquals(0L, queue(response, "paymentRecovery").getCount());
         assertEquals(2L, queue(response, "listingReviews").getCount());
         assertEquals("검수 대기 상품", queue(response, "listingReviews").getItems().get(0).getTitle());
@@ -188,6 +209,11 @@ class AdminOperationsQueueServiceTest {
         assertEquals("PAY-1", queue(response, "paymentRefundFailures").getItems().get(0).getId());
         assertEquals("PAYOUT-READY-1", queue(response, "payoutRelease").getItems().get(0).getId());
         assertEquals("releasePayout", queue(response, "payoutRelease").getItems().get(0).getActions().get(0).getAction());
+        var rejected = queue(response, "payoutRejected").getItems().get(0);
+        assertEquals("PAYOUT-REJECTED-1", rejected.getId());
+        assertEquals("EXCEEDED_PAYOUT_BALANCE_AMOUNT: 잔액 부족", rejected.getMetadata().get("failureReason"));
+        assertEquals("resendPayout", rejected.getActions().get(0).getAction());
+        assertTrue(rejected.getActions().get(0).isNoteRequired());
         assertEquals(new BigDecimal("45000"), queue(response, "payoutRecovery").getItems().get(0).getAmount());
         assertEquals(List.of("payoutCancelled", "buyerRefund"), queue(response, "partialRefundReviews")
                 .getItems().get(0).getActions().stream()

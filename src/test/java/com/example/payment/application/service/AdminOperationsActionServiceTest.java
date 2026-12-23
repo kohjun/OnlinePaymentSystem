@@ -161,6 +161,21 @@ class AdminOperationsActionServiceTest {
     }
 
     @Test
+    void resendsRejectedPayoutAsTheSignedInOperator() {
+        AdminOperationActionRequest request = new AdminOperationActionRequest();
+        request.setNote("잔액을 채웠습니다.");
+
+        AdminOperationActionResponse response = service.execute(
+                "payoutRejected", "PAYOUT-1", "resendPayout", request, principal());
+
+        assertEquals("SUCCESS", response.getStatus());
+        verify(sellerPayoutService).resendRejectedPayout("PAYOUT-1", "ops-admin", "잔액을 채웠습니다.");
+        verify(securityAuditService).recordGranted("ADMIN_OPERATION_RESENDPAYOUT", "payoutRejected", "PAYOUT-1");
+        assertThrows(IllegalArgumentException.class,
+                () -> service.execute("payoutRejected", "PAYOUT-1", "releasePayout", request, principal()));
+    }
+
+    @Test
     void recordsAuditFailureForUnsupportedAction() {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.execute(
                 "listingReviews",

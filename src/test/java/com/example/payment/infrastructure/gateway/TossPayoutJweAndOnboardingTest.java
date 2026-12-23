@@ -6,6 +6,7 @@ import com.example.payment.domain.model.marketplace.SellerBusinessType;
 import com.nimbusds.jose.JWEObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -81,6 +82,7 @@ class TossPayoutJweAndOnboardingTest {
 
         server.expect(requestTo("https://api.tosspayments.com/v2/sellers"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header("Idempotency-Key", "seller-register:ESSELLER101"))
                 .andExpect(header("TossPayments-api-security-mode", "ENCRYPTION"))
                 .andExpect(header(HttpHeaders.CONTENT_TYPE, containsString("text/plain")))
                 .andExpect(req -> {
@@ -139,7 +141,8 @@ class TossPayoutJweAndOnboardingTest {
         server.expect(requestTo("https://api.tosspayments.com/v2/sellers/ts_live_101"))
                 .andRespond(withStatus(HttpStatus.valueOf(status))
                         .contentType(MediaType.TEXT_PLAIN)
-                        .body(jweCodec.encrypt(Map.of("code", "PROVIDER_ERROR", "message", "failed"), TEST_HEX_KEY)));
+                        .body(jweCodec.encrypt(Map.of("version", "2022-11-16", "traceId", "trace-1",
+                                "error", Map.of("code", "PROVIDER_ERROR", "message", "failed")), TEST_HEX_KEY)));
 
         var result = gateway.getSellerStatus("ts_live_101");
 
@@ -170,5 +173,30 @@ class TossPayoutJweAndOnboardingTest {
         assertFalse(result.statusConfirmed());
         assertEquals(ProviderSellerStatus.UNREGISTERED, result.status());
         assertEquals("ts_live_101", result.providerSellerId());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"400,REJECTED", "401,UNREGISTERED", "403,UNREGISTERED", "408,UNREGISTERED", "409,UNREGISTERED",
+            "422,UNREGISTERED", "429,UNREGISTERED", "500,UNREGISTERED", "503,UNREGISTERED"})
+    void onlyAValidationErrorRejectsTheRegistration(int status, ProviderSellerStatus expected) {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        TossPayoutsProperties props = new TossPayoutsProperties();
+        props.setSecretKey("test_sk_onboarding");
+        props.setSecurityKey(TEST_HEX_KEY);
+        server.expect(requestTo("https://api.tosspayments.com/v2/sellers"))
+                .andRespond(withStatus(HttpStatus.valueOf(status)).contentType(MediaType.TEXT_PLAIN)
+                        .body(jweCodec.encrypt(Map.of("version", "2022-11-16", "traceId", "trace-1",
+                                "error", Map.of("code", "PROVIDER_ERROR", "message", "failed")), TEST_HEX_KEY)));
+
+        var result = new TossPayoutsSellerOnboardingGateway(restTemplate, props, objectMapper).registerSeller(
+                new SellerOnboardingGateway.SellerOnboardingRequest("SELLER-101", "ESSELLER101",
+                        SellerBusinessType.INDIVIDUAL, "김대표", "에브리샵", null, "seller@example.com",
+                        "01012345678", "088", "110123456789", "김대표"));
+
+        assertFalse(result.success());
+        assertEquals(expected, result.status());
+        assertEquals("ESSELLER101", result.refSellerId());
+        assertEquals("PROVIDER_ERROR", result.errorCode());
     }
 }

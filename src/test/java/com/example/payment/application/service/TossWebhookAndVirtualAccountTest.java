@@ -28,6 +28,7 @@ import org.springframework.web.client.RestTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Map;
 import java.util.Optional;
 
@@ -168,12 +169,13 @@ class TossWebhookAndVirtualAccountTest {
         SellerPayoutTransfer existingTransfer = SellerPayoutTransfer.builder()
                 .transferId("PTR-55").payoutId("PO-55").idempotencyKey("seller-payout:PO-55")
                 .provider("TOSS_PAYOUTS").providerTransferId("tp_live_55")
+                .payoutDate(LocalDate.of(2026, 11, 20))
                 .amount(new BigDecimal("85480")).currency("KRW")
                 .status(PayoutTransferStatus.PROCESSING).build();
         SellerPayoutTransferGateway.TransferResult providerReceipt = new SellerPayoutTransferGateway.TransferResult(
                 PayoutTransferStatus.SUCCEEDED, "tp_live_55", null, "seller-payout:PO-55",
                 new BigDecimal("85480"), "KRW");
-        when(payoutGateway.getStatus("tp_live_55", "seller-payout:PO-55")).thenReturn(providerReceipt);
+        when(payoutGateway.getStatus("tp_live_55", "seller-payout:PO-55", LocalDate.of(2026, 11, 20))).thenReturn(providerReceipt);
         when(transferRepo.findByIdempotencyKey("seller-payout:PO-55")).thenReturn(Optional.of(existingTransfer));
         when(claimWriter.observe(eq("PTR-55"), any())).thenReturn(SellerPayoutTransfer.builder()
                 .transferId("PTR-55").payoutId("PO-55").amount(new BigDecimal("85480"))

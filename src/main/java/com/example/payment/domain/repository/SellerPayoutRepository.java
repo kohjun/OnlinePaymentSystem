@@ -18,6 +18,10 @@ import java.util.Optional;
 public interface SellerPayoutRepository extends JpaRepository<SellerPayout, String> {
     @Query("select p.sourceId from SellerPayout p where p.payoutId = :id and p.sourceType = 'MARKETPLACE_ORDER'")
     Optional<String> findMarketplaceOrderId(@Param("id") String id);
+
+    @Query("select p.sellerId from SellerPayout p where p.payoutId = :id")
+    Optional<String> findSellerId(@Param("id") String id);
+
     List<SellerPayout> findBySellerIdAndStatusOrderByCreatedAtDesc(String sellerId, SellerPayoutStatus status);
 
     List<SellerPayout> findBySellerIdOrderByCreatedAtDesc(String sellerId);
@@ -59,4 +63,25 @@ public interface SellerPayoutRepository extends JpaRepository<SellerPayout, Stri
     long countByStatus(SellerPayoutStatus status);
 
     List<SellerPayout> findByStatusOrderByCreatedAtAsc(SellerPayoutStatus status, Pageable pageable);
+
+    String CURRENT_TRANSFER_REJECTED = """
+            exists (select t.transferId from SellerPayoutTransfer t
+                    where t.payoutId = p.payoutId and t.supersededAt is null
+                      and t.status = com.example.payment.domain.model.marketplace.PayoutTransferStatus.FAILED)
+            """;
+    String READY = "p.status = com.example.payment.domain.model.marketplace.SellerPayoutStatus.READY_FOR_RELEASE and ";
+
+    /** 거절된 송금이 남아 있지 않아 지급 요청을 진행할 수 있는 정산 건. */
+    @Query("select p from SellerPayout p where " + READY + "not " + CURRENT_TRANSFER_REJECTED + " order by p.createdAt asc")
+    List<SellerPayout> findReleasable(Pageable pageable);
+
+    @Query("select count(p) from SellerPayout p where " + READY + "not " + CURRENT_TRANSFER_REJECTED)
+    long countReleasable();
+
+    /** 송금이 거절되어 운영자가 원인을 확인하고 다시 보내야 하는 정산 건. */
+    @Query("select p from SellerPayout p where " + READY + CURRENT_TRANSFER_REJECTED + " order by p.createdAt asc")
+    List<SellerPayout> findResendRequired(Pageable pageable);
+
+    @Query("select count(p) from SellerPayout p where " + READY + CURRENT_TRANSFER_REJECTED)
+    long countResendRequired();
 }

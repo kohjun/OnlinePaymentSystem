@@ -345,6 +345,8 @@ Invoke-Step "Toss payment configuration scan" {
     Assert-LiteralMatch 'provider: ${PAYOUT_TRANSFER_PROVIDER:}' @("src\main\resources\application-prod.yml") "production payout transfer provider binding"
     Assert-LiteralMatch "verify-production-env.ps1" @("README.md") "production environment preflight documentation"
     Assert-LiteralMatch "TOSS_SECRET_KEY" @(".env.prod.example", "scripts\verify-production-env.ps1") "production secret-key inventory"
+    Assert-LiteralMatch "PAYOUT_TOSS_SECURITY_KEY" @(".env.prod.example", "scripts\verify-production-env.ps1") "production payout security-key inventory"
+    Assert-LiteralMatch "PAYOUT_ACCOUNT_ENCRYPTION_KEY" @(".env.prod.example", "scripts\verify-production-env.ps1") "production payout account encryption-key inventory"
     Assert-LiteralMatch "ddl-auto: validate" @("src\main\resources\application-prod.yml") "production schema validation mode"
 }
 
