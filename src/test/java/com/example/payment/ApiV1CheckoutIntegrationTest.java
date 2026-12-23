@@ -1,7 +1,7 @@
 package com.example.payment;
 
 import com.example.payment.application.service.InventoryHoldService;
-import com.example.payment.application.service.TossIntentStateWriter;
+import com.example.payment.application.service.TossPaymentIntentService;
 import com.example.payment.application.service.booking.BookingService;
 import com.example.payment.domain.model.api.ApiKeyKind;
 import com.example.payment.domain.model.api.ApiScope;
@@ -39,7 +39,7 @@ class ApiV1CheckoutIntegrationTest extends ApiV1IntegrationTestSupport {
 
     @Autowired private BookingService bookings;
     @Autowired private InventoryHoldService holds;
-    @Autowired private TossIntentStateWriter paymentIntents;
+    @Autowired private TossPaymentIntentService payments;
     @Autowired private TossPaymentsProperties tossProperties;
 
     private String agent;
@@ -164,7 +164,7 @@ class ApiV1CheckoutIntegrationTest extends ApiV1IntegrationTestSupport {
         String page = page(checkout(agent, bookingId));
         if (paymentClosedFirst) {
             // 결제 의도의 만료 작업이 예약의 만료 작업보다 먼저 돈 경우
-            paymentIntents.cancelReady((String) intent(bookingId).get("intent_id"));
+            payments.cancelReadyIntent((String) intent(bookingId).get("intent_id"));
         }
         lapse(bookingId);
 
