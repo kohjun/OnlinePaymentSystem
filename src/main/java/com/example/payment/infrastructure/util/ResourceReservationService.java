@@ -47,6 +47,22 @@ public class ResourceReservationService {
             redis.call('HSET', KEYS[1], 'available', restored)
             return tostring(restored - available)
             """, String.class);
+    private static final DefaultRedisScript<String> CHANGE_CAPACITY_SCRIPT = new DefaultRedisScript<>("""
+            local capacity = tonumber(ARGV[1])
+            local total = tonumber(redis.call('HGET', KEYS[1], 'total'))
+            local available = tonumber(redis.call('HGET', KEYS[1], 'available'))
+            if total == nil or available == nil then
+              redis.call('HSET', KEYS[1], 'total', capacity, 'available', capacity - tonumber(ARGV[2]),
+                'reserved', tonumber(ARGV[3]))
+              return '1'
+            end
+            local remaining = capacity - (total - available)
+            if remaining < 0 then
+              return '0'
+            end
+            redis.call('HSET', KEYS[1], 'total', capacity, 'available', remaining)
+            return '1'
+            """, String.class);
     /** 뒤늦게 실행되는 선점을 막는 취소 표시의 보존 기간. 끊긴 연결에 남은 명령이 처리되는 시간보다 넉넉히 길다. */
     private static final Duration CANCEL_MARKER_TTL = Duration.ofDays(1);
     private static final TypeReference<Map<String, Object>> SCRIPT_RESULT_TYPE = new TypeReference<>() {};
@@ -269,6 +285,27 @@ public class ResourceReservationService {
         }
     }
 
+    /**
+     * 정원을 바꾸되 이미 잡힌 수량은 그대로 둔다. 바꿀 양이 아니라 최종 정원을 넘기므로 여러 번 실행해도 결과가 같다.
+     * 키가 없으면 DB의 수량으로 새로 만든다.
+     *
+     * @return 이미 잡힌 수량보다 작아 바꾸지 않았으면 false
+     */
+    public boolean changeCapacity(String resourceKey, int capacity, int databaseTaken, int databaseReserved) {
+        try {
+            return "1".equals(redisTemplate.execute(
+                    CHANGE_CAPACITY_SCRIPT,
+                    SCRIPT_SERIALIZER,
+                    SCRIPT_SERIALIZER,
+                    List.of(resourceKey),
+                    String.valueOf(capacity),
+                    String.valueOf(databaseTaken),
+                    String.valueOf(databaseReserved)
+            ));
+        } catch (Exception failure) {
+            throw redisFailure("Redis capacity change failed: " + resourceKey, failure);
+        }
+    }
 
     /**
      * 재고 초기화

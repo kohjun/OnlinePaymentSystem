@@ -432,6 +432,12 @@ POST /api/sellers/moderation/listings/{listingId}/reject
 
 The desktop partner console uses the seeded seller `SELLER-EVERYSALE-CURATED` until full seller authentication is connected.
 
+## Booking API v1
+
+`/api/v1` is a separate API for merchants that sell time slots through AI agents. It is authenticated only by API keys, which fix the tenant, the key kind (`SERVER` or `AGENT`) and the scopes; marketplace logins do not work there and API keys do not work anywhere else. Administrators issue and revoke keys at `/api/admin/api-keys`. Implemented so far: registering and searching offerings and slots. Booking, checkout, cancellation and MCP tools are not available yet.
+
+See the [design and stage plan](docs/api/v1/design.md) and the [OpenAPI contract](docs/api/v1/openapi.yaml).
+
 ## Tests
 
 Fast compile check:
