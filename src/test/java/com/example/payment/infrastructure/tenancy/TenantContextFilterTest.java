@@ -16,6 +16,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TenantContextFilterTest {
 
     @Test
+    void apiKeyRequestsNeverTakeTheTenantFromHeadersOrDefaults() throws Exception {
+        for (String mode : new String[]{"DEMO", "SINGLE_TENANT", "MULTI_TENANT_RLS"}) {
+            TenantContextFilter filter = filter(mode, "everysale", true);
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/slots");
+            request.addHeader("X-Tenant-Id", "other-marketplace");
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            AtomicReference<String> observedTenant = new AtomicReference<>("not called");
+
+            filter.doFilterInternal(request, response, (servletRequest, servletResponse) ->
+                    observedTenant.set(TenantContext.getTenantId()));
+
+            assertNull(observedTenant.get());
+            assertNull(response.getHeader("X-Tenant-Id"));
+            assertNull(TenantContext.getCorrelationId());
+        }
+    }
+
+    @Test
     void singleTenantModePinsAnonymousRequestsToConfiguredTenant() throws Exception {
         TenantContextFilter filter = filter("SINGLE_TENANT", "everysale", false);
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/marketplace/events");

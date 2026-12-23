@@ -47,6 +47,18 @@ public class TenantContextFilter extends OncePerRequestFilter {
         String partnerId = trimToNull(request.getHeader("X-Partner-Id"));
         String correlationId = trimToNull(request.getHeader("X-Correlation-Id"));
 
+        if (isApiKeyRequest(request)) {
+            // v1의 고객사는 API 키로만 정한다. 헤더와 기본값은 쓰지 않고, 키를 확인한 필터가 채운다.
+            correlationId = correlationId != null ? correlationId : UUID.randomUUID().toString();
+            TenantContext.set(null, null, correlationId);
+            MDC.put("correlationId", correlationId);
+            if (responseHeadersEnabled) {
+                response.setHeader("X-Correlation-Id", correlationId);
+            }
+            continueAndClear(request, response, filterChain);
+            return;
+        }
+
         if (isSingleTenantMode()) {
             String configuredTenantId = trimToNull(allowedTenantId);
             if (configuredTenantId == null || !isSafeIdentifier(configuredTenantId)) {
@@ -83,6 +95,11 @@ public class TenantContextFilter extends OncePerRequestFilter {
             response.setHeader("X-Correlation-Id", correlationId);
         }
 
+        continueAndClear(request, response, filterChain);
+    }
+
+    private void continueAndClear(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+            throws ServletException, IOException {
         try {
             filterChain.doFilter(request, response);
         } finally {
@@ -91,6 +108,11 @@ public class TenantContextFilter extends OncePerRequestFilter {
             MDC.remove("partnerId");
             MDC.remove("correlationId");
         }
+    }
+
+    private boolean isApiKeyRequest(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        return path != null && path.startsWith("/api/v1/");
     }
 
     private boolean requiresTenantHeader(HttpServletRequest request) {

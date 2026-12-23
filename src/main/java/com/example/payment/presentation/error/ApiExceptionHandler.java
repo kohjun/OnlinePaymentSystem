@@ -20,7 +20,6 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
-import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -141,13 +140,6 @@ public class ApiExceptionHandler {
     }
 
     private ProblemDetail problem(HttpStatus status, String code, String detail, boolean retryable) {
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status,
-                detail == null || detail.isBlank() ? status.getReasonPhrase() : detail);
-        problem.setType(URI.create("https://api.everysale.local/problems/" + code.toLowerCase()));
-        problem.setTitle(status.getReasonPhrase());
-        problem.setProperty("code", code);
-        problem.setProperty("correlationId", TenantContext.getCorrelationId());
-        problem.setProperty("retryable", retryable);
-        return problem;
+        return ApiProblems.of(status, code, detail, retryable);
     }
 }
