@@ -26,8 +26,12 @@ public class TossPaymentsProperties {
     private String mode = "test";
     private String apiVersion = "2022-11-16";
     private String testCode;
-    /** 미입금 만료, 환불 계좌, 입금 통보 처리가 끝날 때까지 가상계좌 결제를 새로 시작하지 못하게 막는다. */
+    /** 가상계좌 결제를 새로 받을지. 꺼도 이미 발급한 계좌의 입금, 만료, 환불은 계속 처리한다. */
     private boolean virtualAccountEnabled = false;
+    /** 가상계좌 입금 기한. 결제창에 넘기는 값이고, 서버는 이보다 긴 계좌를 받지 않는다. 토스 상한은 2160시간이다. */
+    private int virtualAccountValidHours = 24;
+    /** 입금 기한이 지난 뒤 늦게 반영되는 입금을 기다리는 시간. */
+    private int virtualAccountExpiryGraceMinutes = 10;
     private Webhook webhook = new Webhook();
     private Reconciliation reconciliation = new Reconciliation();
 

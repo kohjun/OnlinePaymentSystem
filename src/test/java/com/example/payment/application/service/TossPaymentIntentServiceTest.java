@@ -91,6 +91,14 @@ class TossPaymentIntentServiceTest {
             intent.setStatus("AUTHENTICATED");
             return intent;
         });
+        // 결과 기록은 실제 코드로 검증한다. 잠금 조회만 테스트가 준비한 의도로 이어 준다.
+        when(repository.findByIdForUpdate(any())).thenAnswer(call -> repository.findById(call.getArgument(0)));
+        TossIntentStateWriter recorder = new TossIntentStateWriter(repository,
+                mock(com.example.payment.domain.repository.InventoryReservationRecordRepository.class), new ObjectMapper());
+        org.mockito.Mockito.doAnswer(call -> {
+            recorder.recordResponse(call.getArgument(0), call.getArgument(1));
+            return null;
+        }).when(stateWriter).recordResponse(any(), any());
         org.springframework.data.redis.core.ValueOperations valueOps = mock(org.springframework.data.redis.core.ValueOperations.class);
         org.springframework.data.redis.core.SetOperations setOps = mock(org.springframework.data.redis.core.SetOperations.class);
         when(redisTemplate.opsForValue()).thenReturn(valueOps);

@@ -216,6 +216,90 @@ class CompleteReservationWorkflowTest {
         }
     }
 
+    /** 토스는 만료된 계좌에 웹훅을 보내지 않는다. 신호가 없어도 기한에 깨어나 재고를 돌려놓아야 한다. */
+    @Test
+    void missedDepositDeadlineReleasesInventoryWithoutAnySignal() {
+        try (TestWorkflowEnvironment environment = TestWorkflowEnvironment.newInstance()) {
+            WaitingForDeposit activities = new WaitingForDeposit(environment, java.time.Duration.ofHours(24));
+            CompleteReservationWorkflow workflow = startWaiting(environment, activities, "deposit-expiry");
+
+            environment.sleep(java.time.Duration.ofHours(23));
+            assertEquals("PENDING", workflow.getResult().getStatus());
+            // 입금은 며칠 걸릴 수 있어 수동 검토로 넘기지 않는다.
+            assertEquals("WAITING_FOR_DEPOSIT", workflow.getResult().getPhase());
+            assertEquals(0, activities.cancelReservationCalls.get());
+
+            environment.sleep(java.time.Duration.ofMinutes(61));
+            assertEquals("FAILED", workflow.getResult().getStatus());
+            assertEquals(1, activities.cancelReservationCalls.get());
+            assertEquals(1, activities.cancelOrderCalls.get());
+            assertEquals(0, activities.refundPaymentCalls.get());
+            int events = environment.getWorkflowClient().fetchHistory("deposit-expiry").getHistory().getEventsCount();
+            org.junit.jupiter.api.Assertions.assertTrue(events < 3_000, "history events: " + events);
+        }
+    }
+
+    /** 입금 웹훅의 신호를 받으면 다음 조회 시각을 기다리지 않고 주문을 끝낸다. */
+    @Test
+    void depositSignalCompletesTheOrderBeforeTheNextPoll() {
+        try (TestWorkflowEnvironment environment = TestWorkflowEnvironment.newInstance()) {
+            WaitingForDeposit activities = new WaitingForDeposit(environment, java.time.Duration.ofHours(24));
+            CompleteReservationWorkflow workflow = startWaiting(environment, activities, "deposit-signal");
+            environment.sleep(java.time.Duration.ofHours(3));
+            int queries = activities.queries.get();
+
+            activities.deposited = true;
+            workflow.recheckPayment();
+            environment.sleep(java.time.Duration.ofSeconds(5));
+
+            assertEquals("SUCCESS", workflow.getResult().getStatus());
+            assertEquals(queries + 1, activities.queries.get());
+            assertEquals(0, activities.cancelReservationCalls.get());
+        }
+    }
+
+    private CompleteReservationWorkflow startWaiting(TestWorkflowEnvironment environment, WaitingForDeposit activities, String id) {
+        Worker worker = environment.newWorker(TASK_QUEUE);
+        worker.registerWorkflowImplementationTypes(CompleteReservationWorkflowImpl.class);
+        worker.registerActivitiesImplementations(activities);
+        environment.start();
+        var workflow = environment.getWorkflowClient().newWorkflowStub(CompleteReservationWorkflow.class,
+                WorkflowOptions.newBuilder().setTaskQueue(TASK_QUEUE).setWorkflowId(id).build());
+        WorkflowClient.start(workflow::process, request());
+        return workflow;
+    }
+
+    static class WaitingForDeposit extends ConfigurableActivities {
+        private final TestWorkflowEnvironment environment;
+        private final java.time.Instant deadline;
+        final AtomicInteger queries = new AtomicInteger();
+        volatile boolean deposited;
+
+        WaitingForDeposit(TestWorkflowEnvironment environment, java.time.Duration validFor) {
+            super(FailStep.NONE);
+            this.environment = environment;
+            this.deadline = java.time.Instant.ofEpochMilli(environment.currentTimeMillis()).plus(validFor);
+        }
+
+        @Override
+        public ReservationWorkflowStepResult processPayment(ReservationWorkflowCommand command) {
+            return waiting();
+        }
+
+        @Override
+        public ReservationWorkflowStepResult verifyPaymentStatus(ReservationWorkflowCommand command) {
+            queries.incrementAndGet();
+            if (deposited) return ReservationWorkflowStepResult.success("deposited");
+            return environment.currentTimeMillis() > deadline.toEpochMilli()
+                    ? ReservationWorkflowStepResult.builder().status("FAILED").message("expired").build() : waiting();
+        }
+
+        private ReservationWorkflowStepResult waiting() {
+            return ReservationWorkflowStepResult.builder().status("WAITING_FOR_DEPOSIT")
+                    .expiresAt(java.time.LocalDateTime.ofInstant(deadline, java.time.ZoneOffset.UTC)).build();
+        }
+    }
+
     private CompleteReservationResponse runWorkflow(CompleteReservationActivities activities) {
         try (TestWorkflowEnvironment environment = TestWorkflowEnvironment.newInstance()) {
             Worker worker = environment.newWorker(TASK_QUEUE);

@@ -1,5 +1,6 @@
 package com.example.payment.application.service;
 
+import com.example.payment.domain.entity.TossPaymentIntent;
 import com.example.payment.domain.model.inventory.Inventory;
 import com.example.payment.domain.model.inventory.Product;
 import com.example.payment.domain.model.marketplace.ListingStatus;
@@ -48,7 +49,6 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class SellerMarketplaceService {
 
-    private static final Set<String> ACTIVE_CHECKOUT_STATUSES = Set.of("READY", "AUTHENTICATED", "PENDING", "UNKNOWN");
 
     private final SellerProfileRepository sellerProfileRepository;
     private final ProductRepository productRepository;
@@ -355,8 +355,8 @@ public class SellerMarketplaceService {
             if (event.getSaleType() == SaleType.AUCTION || event.getSaleType() == SaleType.RAFFLE) {
                 throw new IllegalArgumentException("INTERACTIVE_SALE_CANNOT_BE_PAUSED_AFTER_START");
             }
-            long activeCheckouts = tossPaymentIntentRepository.countBySaleEventIdAndStatusInAndExpiresAtAfter(
-                    event.getSaleEventId(), ACTIVE_CHECKOUT_STATUSES, utcNow());
+            long activeCheckouts = tossPaymentIntentRepository.countActiveCheckouts(
+                    event.getSaleEventId(), TossPaymentIntent.ACTIVE_STATUSES, utcNow());
             if (activeCheckouts > 0) {
                 throw new IllegalArgumentException("ACTIVE_CHECKOUT_EXISTS");
             }

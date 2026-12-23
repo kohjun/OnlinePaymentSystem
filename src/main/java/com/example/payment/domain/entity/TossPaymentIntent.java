@@ -10,6 +10,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.ToString;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -21,6 +22,13 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 public class TossPaymentIntent {
+
+    public static final String WAITING_FOR_DEPOSIT = "WAITING_FOR_DEPOSIT";
+
+    /** 아직 결과가 정해지지 않은 결제. 구매 한도, 중복 결제, 좌석 해제, 판매 중지를 판단할 때 함께 센다. */
+    public static final java.util.Set<String> ACTIVE_STATUSES =
+            java.util.Set.of("READY", "AUTHENTICATED", WAITING_FOR_DEPOSIT, "PENDING", "UNKNOWN");
+
 
     @Id
     @Column(name = "intent_id")
@@ -133,6 +141,23 @@ public class TossPaymentIntent {
 
     @Column(name = "depositor_name", length = 120)
     private String depositorName;
+
+    @Column(name = "refund_bank_code", length = 3)
+    private String refundBankCode;
+
+    @ToString.Exclude
+    @Column(name = "refund_account_encrypted", length = 500)
+    private String refundAccountEncrypted;
+
+    @Column(name = "refund_account_last4", length = 4)
+    private String refundAccountLast4;
+
+    @ToString.Exclude
+    @Column(name = "refund_holder_name", length = 60)
+    private String refundHolderName;
+
+    @Column(name = "refund_account_version", nullable = false)
+    private int refundAccountVersion;
 
     @Column(name = "expires_at", nullable = false)
     private LocalDateTime expiresAt;

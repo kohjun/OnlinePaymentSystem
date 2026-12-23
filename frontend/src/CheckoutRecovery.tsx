@@ -3,12 +3,18 @@ import { CheckCircle2, CircleAlert, Copy, Landmark, Loader2, RefreshCw, X } from
 import { api } from './api';
 import type { CheckoutStatus } from './types';
 
+/** 확인이 끝나지 않은 결제를 기억하는 자리. 알림에서 입금 대기 중인 결제를 다시 열 때도 쓴다. */
+export const pendingCheckoutKey = (customerId: string) => `everysale.pendingCheckout:${customerId}`;
+
 export function CheckoutRecovery({ customerId }: { customerId: string }) {
   const [result, setResult] = useState<CheckoutStatus>();
   const [error, setError] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [copied, setCopied] = useState(false);
-  const storageKey = `everysale.pendingCheckout:${customerId}`;
+  const [currentIntent, setCurrentIntent] = useState<string>();
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string>();
+  const storageKey = pendingCheckoutKey(customerId);
 
   useEffect(() => {
     let stopped = false;
@@ -36,6 +42,7 @@ export function CheckoutRecovery({ customerId }: { customerId: string }) {
       window.history.replaceState({}, '', window.location.pathname);
     }
     if (!intentId) return;
+    setCurrentIntent(intentId);
     setResult({ status: 'PENDING', terminal: false, phase: 'PAYMENT_RECONCILING' });
     async function poll() {
       if (stopped || !intentId) return;
@@ -62,6 +69,20 @@ export function CheckoutRecovery({ customerId }: { customerId: string }) {
     void initial.catch(() => { if (!stopped) setError(true); }).finally(() => void poll());
     return () => { stopped = true; clearTimeout(timer); };
   }, [storageKey, refresh]);
+
+  async function cancelDeposit() {
+    if (!currentIntent) return;
+    setCancelling(true);
+    setCancelError(undefined);
+    try {
+      await api.cancelToss(currentIntent);
+      setRefresh(value => value + 1);
+    } catch (failure) {
+      setCancelError(failure instanceof Error ? failure.message : '결제를 취소하지 못했습니다.');
+    } finally {
+      setCancelling(false);
+    }
+  }
 
   if (!result) return null;
   const waitingForDeposit = result.status === 'WAITING_FOR_DEPOSIT';
@@ -97,9 +118,16 @@ export function CheckoutRecovery({ customerId }: { customerId: string }) {
               }}
             ><Copy />{copied ? '복사됨' : '계좌 복사'}</button>
           )}
+          <button type="button" className="text-button" disabled={cancelling} onClick={() => void cancelDeposit()}>
+            <X />{cancelling ? '취소하는 중' : '입금하지 않고 취소'}
+          </button>
+          <small>기한까지 입금하지 않으면 주문이 자동으로 취소됩니다. 이미 입금했다면 취소하지 말고 기다려 주세요.</small>
+          {cancelError && <small role="alert">{cancelError}</small>}
         </div>
       ) : (
-        !result.terminal && <p>거래가 확인될 때까지 재결제하지 마세요.</p>
+        result.terminal
+          ? result.payment?.paymentMethod === 'VIRTUAL_ACCOUNT' && result.status !== 'SUCCESS' && result.message && <p>{result.message}</p>
+          : <p>거래가 확인될 때까지 재결제하지 마세요.</p>
       )}
     </div>
     {!result.terminal && <button className="icon-button" title="거래 상태 새로고침" onClick={() => setRefresh(value => value + 1)}><RefreshCw /></button>}

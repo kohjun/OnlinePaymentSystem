@@ -376,4 +376,21 @@ class SellerPayoutServiceTest {
         verify(repository, never()).findBySourceForUpdate(any(), any());
         verify(repository, never()).save(any());
     }
+
+    /** 재송금한 정산에서 이전 송금까지 나갔다면, 다시 입금돼도 이중 송금 표시를 지우지 않는다. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"false, RELEASED", "true, RECOVERY_REQUIRED"})
+    void returningDepositKeepsRecoveryWhenAReplacedTransferAlsoPaid(boolean paidTwice, SellerPayoutStatus expected) {
+        var transfers = mock(com.example.payment.domain.repository.SellerPayoutTransferRepository.class);
+        service.setSettlementDependencies(null, transfers, null);
+        when(transfers.existsByPayoutIdAndStatusAndSupersededAtIsNotNull("PAYOUT-1",
+                com.example.payment.domain.model.marketplace.PayoutTransferStatus.SUCCEEDED)).thenReturn(paidTwice);
+        var payout = SellerPayout.builder().payoutId("PAYOUT-1").status(SellerPayoutStatus.RECOVERY_REQUIRED)
+                .releasedAt(LocalDateTime.now()).build();
+        when(repository.findBySourceTypeAndSourceId("MARKETPLACE_ORDER", "MORD-1")).thenReturn(Optional.of(payout));
+
+        service.releaseDepositHold("MARKETPLACE_ORDER", "MORD-1");
+
+        assertEquals(expected, payout.getStatus());
+    }
 }

@@ -143,7 +143,7 @@ class TicketingServiceTest {
     @Test
     void doesNotReleaseSeatWhileActivePaymentIntentOwnsTheHold() {
         String seatId = "EVT-TICKET-SEAT-0001";
-        when(tossPaymentIntentRepository.existsBySaleEventIdAndSeatIdAndCustomerIdAndStatusInAndExpiresAtAfter(
+        when(tossPaymentIntentRepository.existsActiveSeatCheckout(
                 eq("EVT-TICKET"), eq(seatId), eq("CUST-1"), any(), any(LocalDateTime.class)
         )).thenReturn(true);
 

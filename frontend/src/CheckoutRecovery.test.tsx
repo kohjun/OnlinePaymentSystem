@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CheckoutRecovery } from './CheckoutRecovery';
 import { api } from './api';
@@ -40,6 +40,27 @@ describe('Checkout recovery', () => {
     expect(screen.getByText('결제가 완료되었습니다')).toBeInTheDocument();
     expect(sessionStorage.getItem(storageKey)).toBeNull();
     expect(api.confirmToss).not.toHaveBeenCalled();
+  });
+
+  it('lets the buyer cancel an issued account and shows why it could not be cancelled', async () => {
+    sessionStorage.setItem(storageKey, 'I-1');
+    const waiting = { status: 'WAITING_FOR_DEPOSIT', terminal: false,
+      payment: { virtualAccountBank: '신한은행', virtualAccountNumber: '4192', amount: 50000, paymentMethod: 'VIRTUAL_ACCOUNT' } };
+    vi.mocked(api.tossIntentStatus).mockResolvedValue(waiting as never);
+    vi.mocked(api.cancelToss).mockRejectedValueOnce(new Error('이미 입금되어 취소할 수 없습니다.')).mockResolvedValueOnce({} as never);
+    await act(async () => { render(<CheckoutRecovery customerId="C-1" />); });
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '입금하지 않고 취소' })); });
+    expect(screen.getByRole('alert')).toHaveTextContent('이미 입금되어 취소할 수 없습니다.');
+    expect(sessionStorage.getItem(storageKey)).toBe('I-1');
+
+    vi.mocked(api.tossIntentStatus).mockResolvedValue({ status: 'FAILED', terminal: true,
+      message: '입금 기한이 지나 주문을 취소했습니다.', payment: { paymentMethod: 'VIRTUAL_ACCOUNT' } } as never);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '입금하지 않고 취소' })); });
+    expect(api.cancelToss).toHaveBeenLastCalledWith('I-1');
+    expect(screen.getByText('거래가 종료되었습니다')).toBeInTheDocument();
+    expect(screen.getByText('입금 기한이 지나 주문을 취소했습니다.')).toBeInTheDocument();
+    expect(sessionStorage.getItem(storageKey)).toBeNull();
   });
 
   it('keeps the recovery reference when status lookup fails', async () => {

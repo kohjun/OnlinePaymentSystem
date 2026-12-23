@@ -2,6 +2,7 @@ package com.example.payment.presentation.dto.request;
 
 import com.example.payment.presentation.dto.common.BasePaymentDto;
 import com.example.payment.presentation.dto.common.BaseReservationDto;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -9,6 +10,7 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
+import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
 @Data
@@ -48,6 +50,11 @@ public class CompleteReservationRequest extends BaseReservationDto {
         private String tossPaymentKey;
         private String tossOrderId;
         private String tossIntentId;
+
+        /** 가상계좌 환불 계좌. 요청으로만 받고 다시 내보내지 않는다. */
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        @ToString.Exclude
+        private RefundAccountRequest refundAccount;
     }
 
     @Data

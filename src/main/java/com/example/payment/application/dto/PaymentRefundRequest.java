@@ -17,4 +17,7 @@ public class PaymentRefundRequest {
     private BigDecimal amount;
     private String currency;
     private String reason;
+    /** 입금된 가상계좌를 취소할 때 돈을 돌려받을 구매자 계좌. 다른 결제수단은 null이다. */
+    @lombok.ToString.Exclude
+    private RefundReceiveAccount refundReceiveAccount;
 }

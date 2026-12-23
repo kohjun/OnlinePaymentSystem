@@ -220,4 +220,45 @@ class TossPaymentsGatewayTest {
         assertEquals(com.example.payment.application.dto.PaymentRefundResult.Status.UNKNOWN, result.status());
         server.verify();
     }
+
+    // ---- 가상계좌
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(nullValues = "none", value = {
+            "2026-12-23T23:59:59+09:00, 2026-12-23T14:59:59",
+            "2026-12-23T23:59:59,       2026-12-23T14:59:59",
+            // 읽을 수 없는 기한에 현재 시각을 대신 넣으면 방금 발급한 계좌가 만료로 보인다.
+            "not-a-date,                none"})
+    void issuedAccountKeepsItsDueDateAndTheMethodTheBuyerUsed(String dueDate, java.time.LocalDateTime expected) {
+        server.expect(requestTo("https://api.tosspayments.com/v1/payments/confirm"))
+                .andRespond(withSuccess("""
+                        {"paymentKey":"pay_test_key","orderId":"ORD-1","status":"WAITING_FOR_DEPOSIT","totalAmount":15000,
+                         "currency":"KRW","method":"가상계좌","approvedAt":null,
+                         "virtualAccount":{"bankCode":"88","accountNumber":"X650","customerName":"구매자","dueDate":"%s"}}
+                        """.formatted(dueDate), MediaType.APPLICATION_JSON));
+
+        PaymentGatewayResult issued = gateway.authorize(paymentRequest("P"));
+
+        assertEquals("WAITING_FOR_DEPOSIT", issued.getGatewayStatus());
+        assertEquals("VIRTUAL_ACCOUNT", issued.getPaymentMethod());
+        assertEquals(expected, issued.getVirtualAccountDueDate());
+        assertEquals("신한은행", issued.getVirtualAccountBank());
+        server.verify();
+    }
+
+    @Test void refundOfADepositSendsTheBuyersAccountAndReportsItsRejection() {
+        server.expect(requestTo("https://api.tosspayments.com/v1/payments/pay_test_key/cancel"))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content().json("""
+                        {"cancelAmount":10000,"refundReceiveAccount":{"bank":"88","accountNumber":"1002003004005","holderName":"구매자"}}
+                        """))
+                .andRespond(withBadRequest().body("{\"code\":\"INVALID_REFUND_ACCOUNT_NUMBER\"}").contentType(MediaType.APPLICATION_JSON));
+
+        var result = gateway.refund(com.example.payment.application.dto.PaymentRefundRequest.builder()
+                .transactionId("pay_test_key").idempotencyKey("refund-1").amount(new BigDecimal("10000")).reason("cancel")
+                .refundReceiveAccount(new com.example.payment.application.dto.RefundReceiveAccount("88", "1002003004005", "구매자")).build());
+
+        assertEquals(com.example.payment.application.dto.PaymentRefundResult.Status.FAILED, result.status());
+        assertTrue(com.example.payment.application.dto.PaymentRefundResult.isAccountProblem(result.message()), result.message());
+        server.verify();
+    }
 }

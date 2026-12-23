@@ -39,6 +39,15 @@ public class MarketplaceOrderService {
     private final com.example.payment.domain.repository.MarketplaceOrderCancellationRepository cancellations;
     private final com.example.payment.domain.repository.OrderRecordRepository coreOrders;
     private final InventoryRestorationService inventoryRestoration;
+    private RefundAccountService refundAccounts;
+    private com.example.payment.domain.repository.PaymentRecordRepository payments;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setVirtualAccountDependencies(RefundAccountService refundAccounts,
+                                              com.example.payment.domain.repository.PaymentRecordRepository payments) {
+        this.refundAccounts = refundAccounts;
+        this.payments = payments;
+    }
 
     @Transactional
     public void recordCheckout(SaleEvent event,
@@ -569,6 +578,9 @@ public class MarketplaceOrderService {
         var cancellation = cancellations.findByMarketplaceOrderId(order.getMarketplaceOrderId()).orElse(null);
         return MarketplaceOrderResponse.builder()
                 .cancellationStatus(cancellation == null ? null : cancellation.getStatus().name())
+                .refundAccountRequired(paidToVirtualAccount(order) && refundAccounts.needsCorrection(order.getPaymentId()))
+                .depositReversed(paidToVirtualAccount(order) && payments.findById(order.getPaymentId())
+                        .filter(payment -> "WAITING_FOR_DEPOSIT".equals(payment.getStatus())).isPresent())
                 .marketplaceOrderId(order.getMarketplaceOrderId())
                 .saleEventId(order.getSaleEventId())
                 .listingId(order.getListingId())
@@ -612,6 +624,11 @@ public class MarketplaceOrderService {
                 .disputeResolvedBy(order.getDisputeResolvedBy())
                 .disputeResolvedAt(order.getDisputeResolvedAt())
                 .build();
+    }
+
+    private boolean paidToVirtualAccount(MarketplaceOrder order) {
+        return refundAccounts != null && order.getPaymentId() != null
+                && VirtualAccountPolicy.isVirtualAccount(order.getPaymentMethod());
     }
 
     private boolean isDigitalTicket(MarketplaceListing listing) {

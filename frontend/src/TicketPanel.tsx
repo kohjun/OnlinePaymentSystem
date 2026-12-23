@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Clock3, Loader2, LockKeyhole, Ticket, Users } from 'lucide-react';
 import { api } from './api';
-import type { MarketplaceEvent, PaymentMethodChoice, QueueStatus, TicketSeatMap } from './types';
+import { EMPTY_REFUND_ACCOUNT, RefundAccountFields } from './RefundAccount';
+import type { MarketplaceEvent, PaymentMethodChoice, QueueStatus, RefundAccount, TicketSeatMap } from './types';
 
 interface Props {
   event: MarketplaceEvent;
   checkoutBusy: boolean;
   virtualAccountEnabled?: boolean;
+  refundAccount?: RefundAccount;
+  setRefundAccount?: (next: RefundAccount) => void;
   checkout: (seatId: string, paymentMethod?: PaymentMethodChoice) => Promise<void>;
   notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
-export function TicketPanel({ event, checkoutBusy, virtualAccountEnabled = false, checkout, notify }: Props) {
+export function TicketPanel({ event, checkoutBusy, virtualAccountEnabled = false, refundAccount = EMPTY_REFUND_ACCOUNT,
+  setRefundAccount = () => undefined, checkout, notify }: Props) {
   const [queue, setQueue] = useState<QueueStatus>();
   const [seatMap, setSeatMap] = useState<TicketSeatMap>();
   const [selectedSeatId, setSelectedSeatId] = useState<string>();
@@ -147,6 +151,7 @@ export function TicketPanel({ event, checkoutBusy, virtualAccountEnabled = false
         >{label}</button>
       ))}
     </div>
+    {paymentMethod === 'VIRTUAL_ACCOUNT' && <RefundAccountFields value={refundAccount} onChange={setRefundAccount} disabled={checkoutBusy} />}
     <button className="primary-button" disabled={!selectedSeat || seatBusy || checkoutBusy || holdRemaining === 0}
       onClick={() => selectedSeat && void checkout(selectedSeat.seatId, paymentMethod)}>
       {checkoutBusy ? <Loader2 className="spin" /> : <LockKeyhole />} 선택 좌석 Toss 결제

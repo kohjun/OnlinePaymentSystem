@@ -32,6 +32,10 @@ public class PaymentGatewayResult {
     private String virtualAccountNumber;
     private LocalDateTime virtualAccountDueDate;
     private String depositorName;
+    /** 구매자가 결제창에서 실제로 고른 결제수단. 제공자가 알려 주지 않으면 null이다. */
+    private String paymentMethod;
+    /** 돈이 실제로 승인된 시각. 가상계좌는 입금 전이면 null이다. */
+    private LocalDateTime approvedAt;
 
     public enum Observation { APPROVED, WAITING_FOR_DEPOSIT, REJECTED, UNKNOWN, REFUNDED, PARTIALLY_REFUNDED }
 
@@ -45,6 +49,17 @@ public class PaymentGatewayResult {
             case "PARTIALLY_REFUNDED" -> Observation.PARTIALLY_REFUNDED;
             default -> Observation.UNKNOWN;
         };
+    }
+
+    /** 가상계좌로 만든 결제인지. 직렬화되지 않도록 is/get으로 시작하지 않는다. */
+    public boolean usesVirtualAccount() {
+        return "VIRTUAL_ACCOUNT".equals(paymentMethod)
+                || (virtualAccountNumber != null && !virtualAccountNumber.isBlank());
+    }
+
+    /** 입금된 적이 없는 가상계좌를 취소한 결과인지. 받은 돈이 없으므로 환불이 아니다. */
+    public boolean cancelledBeforeDeposit() {
+        return observation() == Observation.REFUNDED && usesVirtualAccount() && approvedAt == null;
     }
 
     public record ProviderCancellation(String transactionKey, BigDecimal amount, String status) {}

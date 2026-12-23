@@ -136,6 +136,46 @@ class TossWebhookServiceTest {
                 org.mockito.ArgumentMatchers.eq("FAILED"), any(), any());
     }
 
+    /** 같은 주문에서 입금, 취소, 재입금이 반복될 수 있다. 본문이 같아도 발생 시각이 다르면 다른 사건이다. */
+    @Test
+    void repeatedDepositCallbacksAreStoredSeparatelyByTheirCreationTime() {
+        when(webhookRepository.findByDedupeKey(any())).thenReturn(Optional.empty());
+        when(webhookRepository.save(any(TossWebhookEvent.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        String first = service.receive("abcdefghijklmnopqrstuvwxyz123456", depositCallback("2026-12-22T10:00:00.000000")).dedupeKey();
+        String redelivered = service.receive("abcdefghijklmnopqrstuvwxyz123456", depositCallback("2026-12-22T10:00:00.000000")).dedupeKey();
+        String second = service.receive("abcdefghijklmnopqrstuvwxyz123456", depositCallback("2026-12-22T12:00:00.000000")).dedupeKey();
+
+        assertEquals(first, redelivered);
+        org.junit.jupiter.api.Assertions.assertNotEquals(first, second);
+    }
+
+    /** 대기 응답만 돌려받았는데 처리 완료로 적으면 입금된 주문이 재조정 작업을 기다리게 된다. */
+    @Test
+    void depositWebhookIsRetriedUntilTheOrderReflectsTheDeposit() {
+        VirtualAccountDepositService deposits = mock(VirtualAccountDepositService.class);
+        service.setDeposits(deposits);
+        when(gateway.getPaymentStatus("pay_1")).thenReturn(com.example.payment.application.dto.PaymentGatewayResult.builder()
+                .success(true).gatewayStatus("APPROVED").paymentMethod("VIRTUAL_ACCOUNT").transactionId("pay_1").orderId("ORD-1").build());
+        when(intentService.recoverIntentByProviderReference("pay_1", "ORD-1"))
+                .thenReturn(CompleteReservationResponse.builder().status("WAITING_FOR_DEPOSIT").build())
+                .thenReturn(CompleteReservationResponse.builder().status("SUCCESS").build());
+
+        service.processEvent(event("DEPOSIT_CALLBACK", "DONE"));
+        verify(webhookRepository).finish(org.mockito.ArgumentMatchers.eq("TOSS-WH-1"), any(),
+                org.mockito.ArgumentMatchers.eq("FAILED"), any(), any());
+
+        service.processEvent(event("DEPOSIT_CALLBACK", "DONE"));
+        verify(webhookRepository).finish(org.mockito.ArgumentMatchers.eq("TOSS-WH-1"), any(),
+                org.mockito.ArgumentMatchers.eq("SUCCEEDED"), org.mockito.ArgumentMatchers.isNull(), any());
+    }
+
+    private String depositCallback(String createdAt) {
+        return """
+                {"createdAt":"%s","secret":"s","orderId":"ORD-1","status":"DONE","transactionKey":"tx"}
+                """.formatted(createdAt);
+    }
+
     private TossWebhookEvent event(String eventType, String status) {
         return TossWebhookEvent.builder()
                 .eventId("TOSS-WH-1")

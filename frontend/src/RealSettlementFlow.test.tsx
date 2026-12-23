@@ -40,7 +40,7 @@ describe('Real payment method, virtual account recovery, and structured settleme
     sessionStorage.clear();
   });
 
-  it('lets buyer select VIRTUAL_ACCOUNT or BANK_TRANSFER and forwards choice to createIntent and openTossPayment', async () => {
+  it('requires a refund account for VIRTUAL_ACCOUNT and forwards it with the choice to createIntent and openTossPayment', async () => {
     mockApi.listSellerReviews.mockResolvedValue([]);
     mockApi.publicListingImages.mockResolvedValue([]);
     mockApi.paymentConfig.mockResolvedValue({ virtualAccountEnabled: true });
@@ -77,13 +77,14 @@ describe('Real payment method, virtual account recovery, and structured settleme
       availableQuantity: 5,
     };
 
+    const notify = vi.fn();
     const { container } = render(
       <EventDetail
         event={event}
         identity={{ userId: 'U1', customerId: 'C1', roles: ['CUSTOMER'], buyerProfile: { displayName: '김구매' } }}
         onClose={() => undefined}
         onRequireAuthentication={() => undefined}
-        notify={() => undefined}
+        notify={notify}
       />
     );
 
@@ -91,12 +92,24 @@ describe('Real payment method, virtual account recovery, and structured settleme
     fireEvent.click(vaButton);
     expect(vaButton).toHaveAttribute('aria-pressed', 'true');
 
+    // 입금한 뒤에는 돌려보낼 계좌 없이 취소할 수 없으므로 계좌를 받기 전에는 결제를 시작하지 않는다.
+    fireEvent.click(screen.getByRole('button', { name: /Toss로 안전하게 결제/ }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.stringContaining('환불받을 은행'), 'error'));
+    expect(mockApi.createIntent).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('은행'), { target: { value: '088' } });
+    fireEvent.change(screen.getByLabelText('계좌번호'), { target: { value: '100-2003-004005' } });
+    fireEvent.change(screen.getByLabelText('예금주'), { target: { value: '김구매' } });
     fireEvent.click(screen.getByRole('button', { name: /Toss로 안전하게 결제/ }));
     await waitFor(() => expect(mockApi.createIntent).toHaveBeenCalledWith(
       'EVT-VA',
       'DIRECT',
       50000,
-      expect.objectContaining({ paymentMethod: 'VIRTUAL_ACCOUNT', shippingAddressId: 'ADDR-1' })
+      expect.objectContaining({
+        paymentMethod: 'VIRTUAL_ACCOUNT',
+        shippingAddressId: 'ADDR-1',
+        refundAccount: { bankCode: '088', accountNumber: '1002003004005', holderName: '김구매' },
+      })
     ));
     expect(mockOpenToss).toHaveBeenCalledWith(expect.anything(), '김구매', 'VIRTUAL_ACCOUNT');
     expect((await axe(container)).violations).toEqual([]);

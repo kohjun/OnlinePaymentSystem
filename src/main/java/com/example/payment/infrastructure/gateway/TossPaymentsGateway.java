@@ -32,6 +32,11 @@ import java.util.Map;
 @Slf4j
 public class TossPaymentsGateway implements PaymentGatewayService {
 
+    /** 환불 계좌 때문에 취소하지 않았다는 답. 구매자가 계좌를 고치면 다시 조회한 뒤 한 번 더 요청한다. */
+    private static final java.util.Set<String> REFUND_ACCOUNT_REJECTIONS = java.util.Set.of(
+            "INVALID_REFUND_ACCOUNT_INFO", "INVALID_REFUND_ACCOUNT_NUMBER", "INVALID_BANK",
+            "FAILED_CLOSED_ACCOUNT_REFUND", "FORBIDDEN_BANK_REFUND_REQUEST");
+
     public static final String GATEWAY_NAME = "TOSS_PAYMENTS";
 
     private final RestTemplate restTemplate;
@@ -94,6 +99,13 @@ public class TossPaymentsGateway implements PaymentGatewayService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("cancelReason", hasText(request.getReason()) ? request.getReason() : "EverySale refund");
         if (request.getAmount() != null) body.put("cancelAmount", request.getAmount());
+        var refundAccount = request.getRefundReceiveAccount();
+        if (refundAccount != null) {
+            body.put("refundReceiveAccount", Map.of(
+                    "bank", refundAccount.bankCode(),
+                    "accountNumber", refundAccount.accountNumber(),
+                    "holderName", refundAccount.holderName()));
+        }
         try {
             ResponseEntity<String> response = restTemplate.exchange(
                     url("/v1/payments/" + request.getTransactionId() + "/cancel"), HttpMethod.POST,
@@ -110,7 +122,9 @@ public class TossPaymentsGateway implements PaymentGatewayService {
                     "FAILED".equals(observation.getGatewayStatus())
                             ? com.example.payment.application.dto.PaymentRefundResult.Status.FAILED
                             : com.example.payment.application.dto.PaymentRefundResult.Status.UNKNOWN, null,
-                    "Provider cancellation returned HTTP " + failure.getStatusCode().value());
+                    refundAccount != null && REFUND_ACCOUNT_REJECTIONS.contains(String.valueOf(observation.getErrorCode()))
+                            ? com.example.payment.application.dto.PaymentRefundResult.ACCOUNT_REJECTED + ": " + observation.getErrorCode()
+                            : "Provider cancellation returned HTTP " + failure.getStatusCode().value());
         } catch (RuntimeException failure) {
             return com.example.payment.application.dto.PaymentRefundResult.unknown("Provider cancellation response unavailable");
         }
@@ -191,10 +205,7 @@ public class TossPaymentsGateway implements PaymentGatewayService {
 
         String mappedStatus = mapStatus(status);
         JsonNode virtualAccount = payment.path("virtualAccount");
-        String vaBankCode = virtualAccount != null && virtualAccount.isObject() ? text(virtualAccount, "bankCode") : null;
-        String vaNumber = virtualAccount != null && virtualAccount.isObject() ? text(virtualAccount, "accountNumber") : null;
-        String vaDueDate = virtualAccount != null && virtualAccount.isObject() ? text(virtualAccount, "dueDate") : null;
-        String vaCustomer = virtualAccount != null && virtualAccount.isObject() ? text(virtualAccount, "customerName") : null;
+        String vaBankCode = text(virtualAccount, "bankCode");
         boolean nonError = approved || "WAITING_FOR_DEPOSIT".equals(mappedStatus);
 
         return PaymentGatewayResult.builder()
@@ -208,14 +219,31 @@ public class TossPaymentsGateway implements PaymentGatewayService {
                 .processedAmount(amount)
                 .currency(text(payment, "currency"))
                 .processedAt(parseTime(text(payment, "approvedAt")))
+                .approvedAt(parseInstant(text(payment, "approvedAt")))
+                .paymentMethod(virtualAccount.isObject() ? "VIRTUAL_ACCOUNT" : methodOf(text(payment, "method")))
                 .gatewayName(getGatewayName())
                 .virtualAccountBank(BankCodeRegistry.resolveBankName(vaBankCode, vaBankCode))
-                .virtualAccountNumber(vaNumber)
-                .virtualAccountDueDate(hasText(vaDueDate) ? parseTime(vaDueDate) : null)
-                .depositorName(vaCustomer)
+                .virtualAccountNumber(text(virtualAccount, "accountNumber"))
+                .virtualAccountDueDate(parseInstant(text(virtualAccount, "dueDate")))
+                .depositorName(text(virtualAccount, "customerName"))
                 .errorCode(nonError ? null : status)
                 .errorMessage(nonError ? null : "Toss payment status is " + status)
                 .build();
+    }
+
+    /** 토스는 응답 언어 설정에 따라 결제수단 이름을 한글이나 영문으로 보낸다. */
+    private String methodOf(String tossMethod) {
+        if (!hasText(tossMethod)) {
+            return null;
+        }
+        return switch (tossMethod.trim()) {
+            case "가상계좌", "VIRTUAL_ACCOUNT" -> "VIRTUAL_ACCOUNT";
+            case "카드", "CARD" -> "CREDIT_CARD";
+            case "간편결제", "EASY_PAY" -> "TOSS_PAY";
+            case "계좌이체", "TRANSFER" -> "BANK_TRANSFER";
+            case "휴대폰", "MOBILE_PHONE" -> "MOBILE_PAY";
+            default -> null;
+        };
     }
 
     private java.util.List<PaymentGatewayResult.ProviderCancellation> cancellations(JsonNode payment) {
@@ -267,8 +295,9 @@ public class TossPaymentsGateway implements PaymentGatewayService {
         // Only an explicit financial rejection can make inventory releasable.
         if (code == null || !java.util.Set.of("REJECT_CARD_COMPANY", "REJECT_CARD_PAYMENT", "REJECT_ACCOUNT_PAYMENT",
                 "INVALID_REJECT_CARD", "INVALID_STOPPED_CARD", "INVALID_CARD_LOST_OR_STOLEN",
-                "REFUND_REJECTED", "FAILED_CLOSED_ACCOUNT_REFUND", "FORBIDDEN_BANK_REFUND_REQUEST",
-                "NOT_CANCELABLE_PAYMENT", "EXCEED_MAX_REFUND_DUE").contains(code)) {
+                "REFUND_REJECTED",
+                "NOT_CANCELABLE_PAYMENT", "EXCEED_MAX_REFUND_DUE").contains(code)
+                && !REFUND_ACCOUNT_REJECTIONS.contains(code)) {
             return unknownResult(code, "Provider result requires status verification");
         }
         return PaymentGatewayResult.builder()
@@ -319,14 +348,30 @@ public class TossPaymentsGateway implements PaymentGatewayService {
     }
 
     private LocalDateTime parseTime(String value) {
+        LocalDateTime parsed = parseInstant(value);
+        return parsed != null ? parsed : LocalDateTime.now();
+    }
+
+    /**
+     * 토스가 보낸 시각을 UTC로 바꾼다. 값이 없거나 읽을 수 없으면 null이다.
+     *
+     * 입금 기한에 현재 시각을 대신 넣으면 방금 만든 계좌를 만료로 보고 재고를 풀게 되므로 추측하지 않는다.
+     */
+    private LocalDateTime parseInstant(String value) {
         if (!hasText(value)) {
-            return LocalDateTime.now();
+            return null;
         }
         try {
             // Toss는 +09:00 오프셋으로 보낸다. 벽시계 값만 떼면 9시간 어긋난 UTC가 된다.
             return OffsetDateTime.parse(value).withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDateTime();
-        } catch (Exception e) {
-            return LocalDateTime.now();
+        } catch (java.time.format.DateTimeParseException withoutOffset) {
+            try {
+                return LocalDateTime.parse(value).atOffset(java.time.ZoneOffset.ofHours(9))
+                        .withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDateTime();
+            } catch (java.time.format.DateTimeParseException unreadable) {
+                log.warn("Unreadable Toss timestamp");
+                return null;
+            }
         }
     }
 

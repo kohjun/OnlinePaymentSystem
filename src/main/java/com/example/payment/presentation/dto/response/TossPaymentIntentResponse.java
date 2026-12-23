@@ -28,5 +28,7 @@ public class TossPaymentIntentResponse {
     private String virtualAccountNumber;
     private LocalDateTime virtualAccountDueDate;
     private String depositorName;
+    /** 결제창에 넘길 가상계좌 입금 기한(시간). 서버는 이보다 긴 기한의 계좌를 받지 않는다. */
+    private Integer virtualAccountValidHours;
     private LocalDateTime expiresAt;
 }

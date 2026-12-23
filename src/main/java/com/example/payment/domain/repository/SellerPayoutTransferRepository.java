@@ -35,6 +35,9 @@ public interface SellerPayoutTransferRepository extends JpaRepository<SellerPayo
 
     boolean existsByPayoutIdAndStatusNot(String payoutId, PayoutTransferStatus status);
 
+    /** 새 송금으로 대체한 이전 송금 가운데 이 상태인 것이 있는지. */
+    boolean existsByPayoutIdAndStatusAndSupersededAtIsNotNull(String payoutId, PayoutTransferStatus status);
+
     /** 셀러에게 나갔거나 나갈 수 있는 금액. 결과를 모르는 송금은 날짜와 관계없이 나간 것으로 본다. */
     @Query("""
             select coalesce(sum(t.amount), 0) from SellerPayoutTransfer t, SellerPayout p
