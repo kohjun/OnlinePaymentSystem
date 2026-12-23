@@ -2,6 +2,7 @@ package com.example.payment.scheduler;
 
 import com.example.payment.domain.model.inventory.Inventory;
 import com.example.payment.domain.repository.InventoryRepository;
+import com.example.payment.domain.repository.InventoryRepository.StockCount;
 import com.example.payment.domain.repository.InventoryReservationRecordRepository;
 import com.example.payment.domain.repository.InventorySyncIssueRepository;
 import com.example.payment.domain.entity.InventoryReservationRecord;
@@ -35,6 +36,7 @@ import java.util.Set;
 public class InventoryReconciliationJob {
 
     private static final int MAX_ATTEMPTS = 20;
+    static final int MISMATCH_SCAN_PAGE_SIZE = 500;
     private static final Set<String> REDIS_ISSUE_TYPES = Set.of("RESERVE_RELEASE_REQUIRED",
             "ROLLBACK_RELEASE_REQUIRED", "RELEASE_REDIS_REQUIRED", "RESTORE_REDIS_REQUIRED",
             "HAND_OVER_REDIS_REQUIRED");
@@ -237,43 +239,48 @@ public class InventoryReconciliationJob {
         }
     }
 
+    /**
+     * 진행 중인 예약이 있는 상품은 두 저장소의 수량이 잠시 다를 수 있어 비교하지 않는다. 상품과 예약 이력은
+     * 계속 쌓이므로 한꺼번에 읽지 않고 나눠 비교한다.
+     */
     public List<InventoryMismatch> findMismatches() {
         List<InventoryMismatch> mismatches = new ArrayList<>();
-        LocalDateTime now = LocalDateTime.now();
-        for (Inventory inventory : inventoryRepository.findAll()) {
-            // Skip check if there are active (RESERVED), non-expired reservations in Postgres
-            List<InventoryReservationRecord> activeReservations = inventoryReservationRecordRepository.findByProductId(inventory.getProductId())
-                    .stream()
-                    .filter(r -> "RESERVED".equals(r.getStatus()))
-                    .toList();
-            if (!activeReservations.isEmpty()) {
-                log.info("Skipping inventory reconciliation check for product {} because it has {} active reservation(s)",
-                        inventory.getProductId(), activeReservations.size());
-                continue;
+        String lastProductId = "";
+        List<StockCount> page;
+        do {
+            page = inventoryRepository.findWithoutActiveReservations(
+                    lastProductId, PageRequest.of(0, MISMATCH_SCAN_PAGE_SIZE));
+            List<Map<String, Object>> redisStates = resourceReservationService.getResourceStatuses(
+                    page.stream().map(stock -> "inventory:" + stock.getProductId()).toList());
+            for (int i = 0; i < page.size(); i++) {
+                InventoryMismatch mismatch = compare(page.get(i), redisStates.get(i));
+                if (mismatch != null) {
+                    mismatches.add(mismatch);
+                }
+                lastProductId = page.get(i).getProductId();
             }
-
-            String resourceKey = "inventory:" + inventory.getProductId();
-            Map<String, Object> redisState = resourceReservationService.getResourceStatus(resourceKey);
-            if (redisState.isEmpty()) {
-                mismatches.add(InventoryMismatch.missingRedisKey(inventory.getProductId()));
-                continue;
-            }
-
-            int redisAvailable = toInt(redisState.get("available"));
-            int redisReserved = toInt(redisState.get("reserved"));
-            if (!inventory.getAvailableQuantity().equals(redisAvailable)
-                    || !inventory.getReservedQuantity().equals(redisReserved)) {
-                mismatches.add(new InventoryMismatch(
-                        inventory.getProductId(),
-                        inventory.getAvailableQuantity(),
-                        redisAvailable,
-                        inventory.getReservedQuantity(),
-                        redisReserved,
-                        "COUNTER_MISMATCH"
-                ));
-            }
-        }
+        } while (page.size() == MISMATCH_SCAN_PAGE_SIZE);
         return mismatches;
+    }
+
+    private InventoryMismatch compare(StockCount stock, Map<String, Object> redisState) {
+        if (redisState.isEmpty()) {
+            return InventoryMismatch.missingRedisKey(stock.getProductId());
+        }
+        int redisAvailable = toInt(redisState.get("available"));
+        int redisReserved = toInt(redisState.get("reserved"));
+        if (stock.getAvailableQuantity().equals(redisAvailable)
+                && stock.getReservedQuantity().equals(redisReserved)) {
+            return null;
+        }
+        return new InventoryMismatch(
+                stock.getProductId(),
+                stock.getAvailableQuantity(),
+                redisAvailable,
+                stock.getReservedQuantity(),
+                redisReserved,
+                "COUNTER_MISMATCH"
+        );
     }
 
     private int toInt(Object value) {

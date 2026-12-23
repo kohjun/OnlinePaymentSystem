@@ -1,6 +1,5 @@
 package com.example.payment.scheduler;
 
-import com.example.payment.domain.model.inventory.Inventory;
 import com.example.payment.domain.repository.InventoryRepository;
 import com.example.payment.infrastructure.util.ResourceReservationService;
 import org.junit.jupiter.api.Test;
@@ -28,6 +27,8 @@ class InventoryReconciliationJobTest {
     private final InventorySyncIssueRepository inventorySyncIssueRepository = mock(InventorySyncIssueRepository.class);
     private final InventorySyncIssueService inventorySyncIssueService = mock(InventorySyncIssueService.class);
     private final com.example.payment.application.service.InventoryHoldService holds = mock(com.example.payment.application.service.InventoryHoldService.class);
+    private final org.springframework.data.domain.Pageable firstPage = org.springframework.data.domain.PageRequest.of(
+            0, InventoryReconciliationJob.MISMATCH_SCAN_PAGE_SIZE);
     private final InventoryReconciliationJob job = new InventoryReconciliationJob(
             inventoryRepository,
             resourceReservationService,
@@ -176,16 +177,10 @@ class InventoryReconciliationJobTest {
 
     @Test
     void findMismatches_detectsCounterMismatch() {
-        Inventory inventory = Inventory.builder()
-                .productId("PROD-001")
-                .totalQuantity(10)
-                .availableQuantity(7)
-                .reservedQuantity(3)
-                .build();
-
-        when(inventoryRepository.findAll()).thenReturn(List.of(inventory));
-        when(resourceReservationService.getResourceStatus("inventory:PROD-001"))
-                .thenReturn(Map.of("total", 10, "available", 8, "reserved", 2));
+        var inventory = List.of(stock("PROD-001", 7, 3));
+        when(inventoryRepository.findWithoutActiveReservations("", firstPage)).thenReturn(inventory);
+        when(resourceReservationService.getResourceStatuses(List.of("inventory:PROD-001")))
+                .thenReturn(List.of(Map.of("total", 10, "available", 8, "reserved", 2)));
 
         List<InventoryReconciliationJob.InventoryMismatch> mismatches = job.findMismatches();
 
@@ -196,19 +191,45 @@ class InventoryReconciliationJobTest {
 
     @Test
     void findMismatches_detectsMissingRedisKey() {
-        Inventory inventory = Inventory.builder()
-                .productId("PROD-002")
-                .totalQuantity(10)
-                .availableQuantity(10)
-                .reservedQuantity(0)
-                .build();
-
-        when(inventoryRepository.findAll()).thenReturn(List.of(inventory));
-        when(resourceReservationService.getResourceStatus("inventory:PROD-002")).thenReturn(Map.of());
+        var inventory = List.of(stock("PROD-002", 10, 0));
+        when(inventoryRepository.findWithoutActiveReservations("", firstPage)).thenReturn(inventory);
+        when(resourceReservationService.getResourceStatuses(List.of("inventory:PROD-002")))
+                .thenReturn(List.of(Map.of()));
 
         List<InventoryReconciliationJob.InventoryMismatch> mismatches = job.findMismatches();
 
         assertEquals(1, mismatches.size());
         assertEquals("MISSING_REDIS_KEY", mismatches.get(0).reason());
+    }
+
+    @Test
+    void findMismatches_readsInventoryPageByPageWithoutReadingReservationHistory() {
+        int pageSize = InventoryReconciliationJob.MISMATCH_SCAN_PAGE_SIZE;
+        var first = java.util.stream.IntStream.range(0, pageSize)
+                .mapToObj(i -> stock(String.format("PROD-%04d", i), 5, 0)).toList();
+        var second = List.of(stock("PROD-9999", 5, 0));
+        when(inventoryRepository.findWithoutActiveReservations("", firstPage)).thenReturn(first);
+        when(inventoryRepository.findWithoutActiveReservations(String.format("PROD-%04d", pageSize - 1), firstPage))
+                .thenReturn(second);
+        when(resourceReservationService.getResourceStatuses(org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(call -> call.<List<String>>getArgument(0).stream()
+                        .map(key -> Map.<String, Object>of("available", key.endsWith("9999") ? 1 : 5, "reserved", 0))
+                        .toList());
+
+        List<InventoryReconciliationJob.InventoryMismatch> mismatches = job.findMismatches();
+
+        assertEquals(List.of("PROD-9999"), mismatches.stream()
+                .map(InventoryReconciliationJob.InventoryMismatch::productId).toList());
+        org.mockito.Mockito.verify(resourceReservationService, org.mockito.Mockito.times(2))
+                .getResourceStatuses(org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verifyNoInteractions(inventoryReservationRecordRepository);
+    }
+
+    private static InventoryRepository.StockCount stock(String productId, int available, int reserved) {
+        return new InventoryRepository.StockCount() {
+            @Override public String getProductId() { return productId; }
+            @Override public Integer getAvailableQuantity() { return available; }
+            @Override public Integer getReservedQuantity() { return reserved; }
+        };
     }
 }
