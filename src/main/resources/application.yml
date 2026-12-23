@@ -323,6 +323,11 @@ app:
     reconciliation:
       enabled: true
       fixed-delay-ms: 60000
+  booking:
+    expiry:
+      enabled: true
+      fixed-delay-ms: 5000
+      idempotency-key-purge-delay-ms: 3600000
   rate-limit:
     capacity: 10
     refill-rate: 2

@@ -1,6 +1,6 @@
 # v1 API와 MCP 도구 설계
 
-상태: 설계 확정(2026-12-23). 1단계(API 키, 예약 상품·시간 등록과 조회)까지 구현했다.
+상태: 설계 확정(2026-12-23). 2단계(자리 선점, 조회, 해제, 만료)까지 구현했다.
 작성일: 2026-12-22
 
 | 파일 | 내용 |
@@ -86,7 +86,8 @@ stateDiagram-v2
 
 ## 재시도
 
-- `POST /bookings`만 `Idempotency-Key`를 요구한다. 키는 고객사와 작업별로 구분하고 24시간 보관한다.
+- `POST /bookings`만 `Idempotency-Key`를 요구한다. 키는 고객사별로 구분하고 24시간 보관한다. 예약과 같은 트랜잭션에
+  저장하므로 실패한 요청의 키는 남지 않는다.
 - 나머지 POST는 이미 원하는 상태면 현재 상태를 돌려주므로 키가 필요 없다.
 - MCP의 `create_booking`에는 키가 없다. REST라면 `DUPLICATE_ACTIVE_BOOKING`이 될 요청에서 수량과 좌석이 같으면 기존 예약을
   정상 결과로 돌려주고, 다르면 오류로 알린다.
@@ -135,12 +136,12 @@ stateDiagram-v2
 
 | 영역 | 현재 | 필요한 작업 |
 | --- | --- | --- |
-| 재고 선점 | `InventoryHoldService.hold`는 상품, 수량, 좌석 하나만 받고, `origin`은 DB CHECK로 제한됨 | `BOOKING` origin을 허용하는 마이그레이션 |
+| 재고 선점 | `bookingId`를 선점 번호로 쓰고 `origin`은 `BOOKING`(2단계) | 없음 |
 | 결제 의도 | `TossPaymentIntentService`가 마켓 전체에 의존하고 기한이 10분으로 고정됨 | 예약용 생성 경로를 분리. 추첨·경매 당첨처럼 기존 선점을 `claim`하고, 기한은 예약의 `expiresAt`을 따름 |
-| 만료 | 결제 의도가 없는 선점은 `InventoryReconciliationJob`이 켜져 있을 때만 60초 간격으로 정리됨 | `HELD` 전용 만료 작업 |
+| 만료 | `BookingExpiryJob`이 `HELD`를 5초 간격으로 정리함(2단계) | `AWAITING_PAYMENT`의 만료. 결제 의도와 함께 정리해야 함 |
 | 지정 좌석 | `inventory_reservations`의 좌석 한 칸으로만 막아, 선점 한 건에 좌석 하나만 묶을 수 있음 | `booking_units`를 선점과 같은 트랜잭션에 쓰고, 활성 상태의 (시간, 좌석)에 유일 제약 |
 | 취소 | `OrderCancellationService`와 재고 복원이 `MarketplaceOrder`에 의존 | `RefundCoordinator`를 재사용하는 예약 취소 서비스와 재고 복원 경로 |
-| 멱등성 | `toss_payment_intents.idempotency_key`가 전역으로 유일 | API용 테이블은 `payment_idempotencies`처럼 고객사까지 포함. 내부 의도 키는 `bookingId`로 만듦 |
+| 멱등성 | 예약 요청은 `booking_idempotency_keys`에 고객사별로 저장(2단계). `toss_payment_intents.idempotency_key`는 전역으로 유일 | 내부 의도 키는 `bookingId`로 만듦 |
 | 고객사 구분 | v1 테이블과 `payment_idempotencies`에만 `tenant_id`가 있음 | 새 테이블은 처음부터 `tenant_id`를 넣고 유일 제약에도 포함 |
 | 인증 | `/api/v1/**`는 API 키 전용 필터 체인을 씀(1단계) | `/mcp`에도 같은 키 인증을 적용 |
 
@@ -153,19 +154,32 @@ v1에서 환불된 좌석을 다시 팔려면 이 규칙을 따로 정해야 한
 | 단계 | 내용 | 끝났다고 볼 기준 |
 | --- | --- | --- |
 | 1 (구현함) | API 키, 예약 상품·시간 등록과 조회 | 권한이 없는 키와 다른 고객사의 키가 거절된다 (`ApiV1CatalogIntegrationTest`) |
-| 2 | 선점, 조회, 해제, 만료 | 동시 요청에서 정원을 넘지 않고, 같은 멱등키가 예약을 하나만 만든다 |
+| 2 (구현함) | 선점, 조회, 해제, 만료 | 동시 요청에서 정원을 넘지 않고, 같은 멱등키가 예약을 하나만 만든다 (`ApiV1BookingIntegrationTest`) |
 | 3 | 결제 페이지와 결제 링크 | 승인 응답이 끊겨도 이중 결제 없이 `CONFIRMED` 또는 `PAYMENT_FAILED`로 끝난다 |
 | 4 | 취소 요청, 승인, 환불 | AGENT 키로는 어떤 순서로 호출해도 환불이 시작되지 않는다 |
 | 5 | MCP 도구 6개 | 실제 에이전트가 검색부터 확정까지 진행하고, 반복 호출해도 예약이 하나다 |
 
-지정 좌석은 뒤에 추가한다. 그동안 `ASSIGNED` 시간 등록은 `VALIDATION_FAILED`로 거절한다.
+지정 좌석은 뒤에 추가한다. 그동안 `ASSIGNED` 시간 등록과 `unitIds`가 있는 예약은 `VALIDATION_FAILED`로 거절한다.
 
-2단계에서 지킬 것:
+예약 구현에서 지키는 규칙:
 
-- 예약을 만들 때 `BookableSlotRepository.findForUpdate`로 시간 행을 먼저 잠근다. 잠그지 않으면 선점하는 사이에 사업자가
-  시작 시각이나 가격을 바꿀 수 있다.
+- 예약을 만드는 동안 시간 행을 공유 잠금으로 붙든다(`findForBooking`). 예약끼리는 기다리지 않고, 사업자의 시간·가격 변경만
+  기다린다.
+- 예약 상태는 `BookingWriter`에서만 바꾸고, 재고 선점도 같은 트랜잭션에서 바꾼다. 잠그는 순서는 시간, 예약, 선점, 재고다.
+- Redis 재고가 모자라면 DB 수량을 확인한 뒤에만 `SOLD_OUT`으로 답한다. DB에 자리가 있으면 잠깐 어긋난 것이므로 다시 시도하고,
+  그래도 안 되면 재시도할 수 있는 503을 돌려준다.
+- 기한이 지난 선점은 만료 작업이 돌기 전에도 `EXPIRED`로 보이고, 같은 시간에 새 예약이 들어오면 그 자리에서 풀린다.
+- 상품 이름, 시각, 금액, 취소 기한은 선점할 때의 값을 예약에 저장한다. 나중에 시간이 바뀌어도 예약 내용은 바뀌지 않는다.
+- 재고 선점의 고객 칸에는 `customer.reference` 대신 `bookingId`를 넣는다. 마켓 회원 번호와 같은 값이 들어와도 마켓에서 그
+  회원의 예약으로 취급되지 않는다.
+
+다음 단계에서 지킬 것:
+
 - 새 주소는 `ApiV1SecurityConfig`에 권한과 함께 등록한다. 등록하지 않은 주소는 어떤 키로도 열리지 않는다.
-- 키별 호출 수와 결제 전 예약 수의 상한은 아직 없다. 첫 고객의 규모를 보고 정하며, 외부 에이전트에 키를 주기 전에 넣어야 한다.
+- 3단계에서 `AWAITING_PAYMENT`의 해제와 만료를 추가한다. 지금 `BookingWriter`는 `HELD`만 풀 수 있다.
+- 가격이 0원인 시간도 등록하고 선점할 수 있다. 결제할 것이 없는 예약을 어떻게 확정할지 3단계에서 정한다.
+- 키별 호출 수와 결제 전 예약 수의 상한(`ACTIVE_BOOKING_LIMIT`)은 아직 없다. 첫 고객의 규모를 보고 정하며, 외부 에이전트에 키를
+  주기 전에 넣어야 한다. 그전에는 키 하나가 한 시간의 자리를 모두 잡을 수 있다.
 
 ## 확정한 결정
 

@@ -15,7 +15,7 @@ public record SlotQuery(
         Instant from,
         Instant to,
         int minAvailable,
-        SlotCursor cursor,
+        PageCursor cursor,
         int limit
 ) {
 }

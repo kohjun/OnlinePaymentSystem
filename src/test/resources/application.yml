@@ -146,6 +146,10 @@ app:
         enabled: false
   legacy-wal:
     enabled: false
+  booking:
+    # 통합 테스트는 여러 컨텍스트가 DB 하나를 나눠 쓴다. 만료는 테스트가 직접 부른다.
+    expiry:
+      enabled: false
 
 management:
   tracing:

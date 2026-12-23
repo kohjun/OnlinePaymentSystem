@@ -1,0 +1,16 @@
+package com.example.payment.application.service.booking;
+
+import com.example.payment.domain.model.booking.Booking;
+
+/**
+ * 예약 API를 부른 쪽. 값은 API 키에서만 나온다.
+ *
+ * @param ownBookingsOnly 자기가 만든 예약만 다룰 수 있으면 true. 볼 수 없는 예약은 없는 것과 같게 응답한다.
+ */
+public record BookingCaller(String tenantId, String apiKeyId, boolean ownBookingsOnly) {
+
+    boolean canSee(Booking booking) {
+        return booking.getTenantId().equals(tenantId)
+                && (!ownBookingsOnly || booking.getApiKeyId().equals(apiKeyId));
+    }
+}

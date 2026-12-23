@@ -1,8 +1,11 @@
 package com.example.payment.presentation.controller.v1;
 
 import com.example.payment.application.service.booking.ApiErrorCode;
+import com.example.payment.application.service.booking.NextAction;
 import com.example.payment.domain.model.api.ApiKeyKind;
 import com.example.payment.domain.model.api.ApiScope;
+import com.example.payment.domain.model.booking.BookingStatus;
+import com.example.payment.domain.model.booking.CancellationStatus;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -37,6 +40,19 @@ class ApiV1ContractTest {
         assertFields("Slot", SlotResponse.class);
         assertFields("SlotPage", SlotPageResponse.class);
         assertFields("Money", Money.class);
+        assertFields("CreateBookingRequest", CreateBookingInput.class);
+        assertFields("BookingPage", BookingPageResponse.class);
+        assertFields("NextAction", NextAction.class);
+        // 지정 좌석, 결제, 취소는 다음 단계에서 채운다.
+        assertFields("Booking", BookingResponse.class, "units", "checkout", "cancellation", "pollAfterSeconds");
+    }
+
+    @Test
+    void enumsMatchTheContract() {
+        assertEnum(schema("BookingStatus"), BookingStatus.class);
+        assertEnum(schema("CancellationStatus"), CancellationStatus.class);
+        assertEnum((Map<String, Object>) at(schema("NextAction"), "properties", "type"), NextAction.Type.class);
+        assertEnum((Map<String, Object>) at(schema("NextAction"), "properties", "actor"), NextAction.Actor.class);
     }
 
     @ParameterizedTest
@@ -59,10 +75,16 @@ class ApiV1ContractTest {
                         .collect(Collectors.toSet()));
     }
 
-    private void assertFields(String schema, Class<? extends Record> type) {
-        assertEquals(new TreeSet<>(((Map<String, ?>) at(schema(schema), "properties")).keySet()),
-                Arrays.stream(type.getRecordComponents()).map(component -> component.getName())
-                        .collect(Collectors.toCollection(TreeSet::new)), schema);
+    private void assertFields(String schema, Class<? extends Record> type, String... notImplemented) {
+        Set<String> implemented = new TreeSet<>(((Map<String, ?>) at(schema(schema), "properties")).keySet());
+        assertTrue(implemented.containsAll(Set.of(notImplemented)), schema);
+        implemented.removeAll(Set.of(notImplemented));
+        assertEquals(implemented, Arrays.stream(type.getRecordComponents()).map(component -> component.getName())
+                .collect(Collectors.toCollection(TreeSet::new)), schema);
+    }
+
+    private void assertEnum(Map<String, Object> schema, Class<? extends Enum<?>> type) {
+        assertEquals(schema.get("enum"), Arrays.stream(type.getEnumConstants()).map(Enum::name).toList());
     }
 
     private Map<String, Object> schema(String name) {

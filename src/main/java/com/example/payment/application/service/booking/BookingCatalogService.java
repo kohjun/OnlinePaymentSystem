@@ -48,7 +48,7 @@ public class BookingCatalogService {
     }
 
     /** @param next 다음 페이지가 없으면 null */
-    public record SlotPage(List<SlotView> items, SlotCursor next) {
+    public record SlotPage(List<SlotView> items, PageCursor next) {
     }
 
     @Transactional
@@ -90,14 +90,14 @@ public class BookingCatalogService {
     @Transactional(readOnly = true)
     public SlotPage bookableSlots(String tenantId, SlotQuery query) {
         Instant now = Instant.now();
-        SlotCursor after = query.cursor() != null ? query.cursor() : new SlotCursor(query.from(), "");
-        List<SlotRow> rows = slots.findBookable(tenantId, now, after.startsAt(), after.slotId(), query.to(),
+        PageCursor after = query.cursor() != null ? query.cursor() : new PageCursor(query.from(), "");
+        List<SlotRow> rows = slots.findBookable(tenantId, now, after.time(), after.id(), query.to(),
                 query.offeringId() != null ? query.offeringId() : "", titlePattern(query.title()),
                 query.minAvailable(), Limit.of(query.limit() + 1));
         boolean hasNext = rows.size() > query.limit();
         List<SlotView> items = rows.stream().limit(query.limit()).map(row -> SlotView.of(row, now)).toList();
         SlotView last = hasNext ? items.get(items.size() - 1) : null;
-        return new SlotPage(items, last != null ? new SlotCursor(last.startsAt(), last.slotId()) : null);
+        return new SlotPage(items, last != null ? new PageCursor(last.startsAt(), last.slotId()) : null);
     }
 
     private SlotRow register(String tenantId, String slotId, BookableOffering offering, SlotDefinition definition) {

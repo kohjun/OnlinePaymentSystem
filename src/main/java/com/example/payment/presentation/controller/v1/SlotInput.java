@@ -71,12 +71,8 @@ record SlotInput(
     }
 
     private Long checkPrice(FieldErrors errors) {
-        if (errors.required("unitPrice", unitPrice) == null) {
-            return null;
-        }
-        if (!Money.KRW.equals(errors.required("unitPrice.currency", unitPrice.currency()))) {
-            errors.add("unitPrice.currency", "KRW만 쓸 수 있습니다.");
-        }
-        return errors.range("unitPrice.amount", errors.required("unitPrice.amount", unitPrice.amount()), 0, MAX_UNIT_PRICE);
+        return errors.required("unitPrice", unitPrice) != null
+                ? errors.krw("unitPrice", unitPrice, MAX_UNIT_PRICE)
+                : null;
     }
 }

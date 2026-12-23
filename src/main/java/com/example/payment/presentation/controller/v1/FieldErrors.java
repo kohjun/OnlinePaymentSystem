@@ -2,15 +2,18 @@ package com.example.payment.presentation.controller.v1;
 
 import com.example.payment.application.service.booking.ApiErrorCode;
 import com.example.payment.application.service.booking.ApiProblemException;
+import com.example.payment.application.service.booking.PageCursor;
 
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * 요청 값을 읽으면서 잘못된 필드를 모은다. 하나씩 고쳐 가며 다시 보내지 않도록 모든 사유를 한 번에 돌려준다.
@@ -21,6 +24,9 @@ final class FieldErrors {
     private static final Pattern EXTERNAL_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,63}");
     private static final Pattern RFC_3339 = Pattern.compile(
             "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})");
+    private static final Pattern CUSTOMER_REFERENCE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}");
+    private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9_.:-]{8,128}");
+    private static final int MAX_CURSOR_LENGTH = 512;
     private static final Instant EARLIEST = Instant.parse("2000-01-01T00:00:00Z");
     private static final Instant LATEST = Instant.parse("3000-01-01T00:00:00Z");
 
@@ -52,11 +58,58 @@ final class FieldErrors {
         return value;
     }
 
-    static boolean isExternalId(String value) {
-        return EXTERNAL_ID.matcher(value).matches();
+    String customerReference(String field, String value) {
+        if (value != null && !CUSTOMER_REFERENCE.matcher(value).matches()) {
+            add(field, "영문자나 숫자로 시작하고 영문자, 숫자, _, ., :, -만 쓴 128자 이하의 값이어야 합니다. "
+                    + "이름, 전화번호, 이메일은 넣지 마세요.");
+            return null;
+        }
+        return value;
     }
 
-    static boolean isSupported(Instant time) {
+    void idempotencyKey(String field, String value) {
+        if (!IDEMPOTENCY_KEY.matcher(value).matches()) {
+            add(field, "영문자, 숫자, _, ., :, -만 쓴 8자부터 128자까지의 값이어야 합니다.");
+        }
+    }
+
+    <E extends Enum<E>> E choice(String field, String value, Class<E> type) {
+        if (value == null) {
+            return null;
+        }
+        for (E candidate : type.getEnumConstants()) {
+            if (candidate.name().equals(value)) {
+                return candidate;
+            }
+        }
+        add(field, Arrays.stream(type.getEnumConstants()).map(Enum::name)
+                .collect(Collectors.joining(", ", "", " 중 하나여야 합니다.")));
+        return null;
+    }
+
+    /** @return 원 단위 금액 */
+    Long krw(String field, Money value, long max) {
+        if (!Money.KRW.equals(required(field + ".currency", value.currency()))) {
+            add(field + ".currency", "KRW만 쓸 수 있습니다.");
+        }
+        return range(field + ".amount", required(field + ".amount", value.amount()), 0, max);
+    }
+
+    /** 커서는 불투명한 값이지만 누구나 고쳐 보낼 수 있으므로, 안에 든 시각과 식별자도 다른 입력처럼 검사한다. */
+    PageCursor cursor(String field, String encoded) {
+        if (encoded == null) {
+            return null;
+        }
+        PageCursor decoded = encoded.length() > MAX_CURSOR_LENGTH ? null : PageCursor.decode(encoded)
+                .filter(cursor -> EXTERNAL_ID.matcher(cursor.id()).matches() && isSupported(cursor.time()))
+                .orElse(null);
+        if (decoded == null) {
+            add(field, "이전 응답의 nextCursor를 그대로 보내세요.");
+        }
+        return decoded;
+    }
+
+    private static boolean isSupported(Instant time) {
         return !time.isBefore(EARLIEST) && time.isBefore(LATEST);
     }
 

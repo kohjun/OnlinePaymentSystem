@@ -23,6 +23,11 @@ public interface BookableSlotRepository extends JpaRepository<BookableSlot, Book
     @Query("SELECT s FROM BookableSlot s WHERE s.tenantId = :tenantId AND s.slotId = :slotId")
     Optional<BookableSlot> findForUpdate(@Param("tenantId") String tenantId, @Param("slotId") String slotId);
 
+    /** 예약하는 동안 내용이 바뀌지 않게 잠근다. 예약끼리는 서로 기다리지 않고, 사업자의 변경만 기다리게 한다. */
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("SELECT s FROM BookableSlot s WHERE s.tenantId = :tenantId AND s.slotId = :slotId")
+    Optional<BookableSlot> findForBooking(@Param("tenantId") String tenantId, @Param("slotId") String slotId);
+
     @Query("""
             SELECT new com.example.payment.domain.repository.BookableSlotRepository$SlotRow(
                 s, o.title, p.price, i.availableQuantity)
