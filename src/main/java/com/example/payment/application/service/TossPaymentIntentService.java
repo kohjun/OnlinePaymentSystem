@@ -33,6 +33,7 @@ import java.time.Duration;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +47,7 @@ import java.util.List;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -55,7 +57,7 @@ public class TossPaymentIntentService {
 
     private static final int INTENT_TTL_MINUTES = 10;
     private static final Set<SaleType> DIRECT_CHECKOUT_TYPES = Set.of(SaleType.FIXED_PRICE, SaleType.DROP);
-    private static final Set<String> ACTIVE_INTENT_STATUSES = Set.of("READY", "AUTHENTICATED", "WAITING_FOR_DEPOSIT", "PENDING", "UNKNOWN");
+    private static final String WAITING_FOR_DEPOSIT = TossPaymentIntent.WAITING_FOR_DEPOSIT;
     private static final DefaultRedisScript<Long> RELEASE_LOCK_SCRIPT = new DefaultRedisScript<>(
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
             Long.class
@@ -79,11 +81,13 @@ public class TossPaymentIntentService {
     private final TossIntentStateWriter stateWriter;
     private final RedisTemplate<String, Object> redisTemplate;
     private final CheckoutRedirectPolicy redirectPolicy;
-    private com.example.payment.infrastructure.gateway.TossPaymentsGateway tossPaymentsGateway;
+    private VirtualAccountDepositWriter depositWriter;
+    private RefundAccountService refundAccounts;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setTossPaymentsGateway(com.example.payment.infrastructure.gateway.TossPaymentsGateway tossPaymentsGateway) {
-        this.tossPaymentsGateway = tossPaymentsGateway;
+    @Autowired(required = false)
+    public void setVirtualAccountDependencies(VirtualAccountDepositWriter depositWriter, RefundAccountService refundAccounts) {
+        this.depositWriter = depositWriter;
+        this.refundAccounts = refundAccounts;
     }
 
     /**
@@ -106,6 +110,29 @@ public class TossPaymentIntentService {
         if (problem != null) {
             throw new MarketplaceCheckoutException(HttpStatus.BAD_REQUEST, "VIRTUAL_ACCOUNT_DISABLED", problem);
         }
+    }
+
+    /** 가상계좌 환불에는 구매자 계좌가 필요하다. 입금한 뒤에 받으면 돌려줄 곳을 모르는 돈이 생기므로 결제 전에 받는다. */
+    private void requireRefundAccount(CompleteReservationRequest.PaymentInfo paymentInfo) {
+        if (refundAccounts != null && VirtualAccountPolicy.isVirtualAccount(paymentInfo.getPaymentMethod())) {
+            refundAccounts.validate(paymentInfo.getRefundAccount());
+        }
+    }
+
+    private void applyRefundAccount(TossPaymentIntent intent, CompleteReservationRequest.PaymentInfo paymentInfo) {
+        if (refundAccounts != null && VirtualAccountPolicy.isVirtualAccount(intent.getPaymentMethod())) {
+            refundAccounts.apply(intent, paymentInfo.getRefundAccount());
+        }
+    }
+
+    /** 요청 해시에는 계좌를 넣지 않으므로, 같은 키로 다른 환불 계좌를 보냈는지 따로 확인한다. */
+    private TossPaymentIntentResponse replay(TossPaymentIntent existing, String requestHash,
+                                             CompleteReservationRequest.PaymentInfo paymentInfo) {
+        if (!existing.getRequestHash().equals(requestHash)
+                || (refundAccounts != null && refundAccounts.conflicts(existing, paymentInfo.getRefundAccount()))) {
+            throw new IdempotencyConflictException("IDEMPOTENCY_KEY_CONFLICT");
+        }
+        return toResponse(existing);
     }
 
     /**
@@ -136,12 +163,10 @@ public class TossPaymentIntentService {
 
         TossPaymentIntent existing = repository.findByIdempotencyKey(request.getIdempotencyKey()).orElse(null);
         if (existing != null) {
-            if (!existing.getRequestHash().equals(requestHash)) {
-                throw new IdempotencyConflictException("IDEMPOTENCY_KEY_CONFLICT");
-            }
-            return toResponse(existing);
+            return replay(existing, requestHash, request.getPaymentInfo());
         }
         requireEnabledPaymentMethod(request.getPaymentInfo().getPaymentMethod());
+        requireRefundAccount(request.getPaymentInfo());
 
         String intentId = "TOSS-INTENT-" + IdGenerator.generateEventId();
         TossPaymentIntent intent = TossPaymentIntent.builder()
@@ -167,6 +192,7 @@ public class TossPaymentIntentService {
                 .createdAt(LocalDateTime.now())
                 .build();
         applyShippingSnapshot(intent, request.getShippingInfo());
+        applyRefundAccount(intent, request.getPaymentInfo());
         try {
             return toResponse(repository.save(intent));
         } catch (DataIntegrityViolationException race) {
@@ -198,6 +224,7 @@ public class TossPaymentIntentService {
         TossPaymentIntent existing = repository.findByIdempotencyKey(request.getIdempotencyKey()).orElse(null);
         if (existing == null) {
             requireEnabledPaymentMethod(request.getPaymentInfo().getPaymentMethod());
+            requireRefundAccount(request.getPaymentInfo());
         }
         if (existing == null && checkoutType == MarketplaceCheckoutType.DIRECT) {
             commercePolicyService.requireDirectPurchaseCapacity(event, actor, request.getQuantity());
@@ -212,10 +239,7 @@ public class TossPaymentIntentService {
         ));
 
         if (existing != null) {
-            if (!existing.getRequestHash().equals(requestHash)) {
-                throw new IdempotencyConflictException("IDEMPOTENCY_KEY_CONFLICT");
-            }
-            return toResponse(existing);
+            return replay(existing, requestHash, request.getPaymentInfo());
         }
 
         if (checkoutType == MarketplaceCheckoutType.DIRECT) {
@@ -283,6 +307,7 @@ public class TossPaymentIntentService {
                 .createdAt(LocalDateTime.now())
                 .build();
         applyShippingSnapshot(intent, completeRequest.getShippingInfo());
+        applyRefundAccount(intent, request.getPaymentInfo());
         if (inventoryReservationId != null) {
             inventoryHoldService.claim(
                     inventoryReservationId,
@@ -309,10 +334,9 @@ public class TossPaymentIntentService {
                 .orElseThrow(() -> new IllegalArgumentException("TOSS_PAYMENT_INTENT_NOT_FOUND"));
 
         validateConfirm(request, intent);
-        if ("WAITING_FOR_DEPOSIT".equals(intent.getStatus())) {
-            return recoverIntent(intent);
-        }
-        if (hasText(intent.getResponseBody())) return readResponse(intent.getResponseBody());
+        CompleteReservationResponse finished = finishedResponse(intent);
+        if (finished != null) return finished;
+        if (WAITING_FOR_DEPOSIT.equals(intent.getStatus())) return getIntentStatus(intent.getIntentId());
         if (hasText(intent.getWorkflowId())) return getIntentStatus(intent.getIntentId());
         // 차단 이전에 만들어진 일반 intent도 Toss 승인 전에 막는다.
         if (!hasText(intent.getMarketplaceCheckoutType())) {
@@ -365,56 +389,39 @@ public class TossPaymentIntentService {
                 }
             }
 
-            if (intent.getResponseBody() != null && !intent.getResponseBody().isBlank()) {
-                return readResponse(intent.getResponseBody());
-            }
-
-            if (hasText(intent.getWorkflowId())) {
-                CompleteReservationResponse response = refreshWorkflowStatus(intent);
-                if (response != null) {
-                    persistTerminalResponse(intent, response);
-                    recordMarketplaceCheckout(intent, response);
-                    stateWriter.recordResponse(intent.getIntentId(), response);
-                    return response;
-                }
-            }
-
+            // 가상계좌도 카드와 같이 워크플로가 재고를 잡고 승인 기록을 커밋한 뒤에 발급한다.
             intent = stateWriter.authenticate(request);
-
-            if ("VIRTUAL_ACCOUNT".equalsIgnoreCase(intent.getPaymentMethod()) && tossPaymentsGateway != null) {
-            com.example.payment.application.dto.PaymentGatewayResult vaResult = tossPaymentsGateway.processPayment(
-                    com.example.payment.application.dto.PaymentGatewayRequest.builder()
-                            .paymentId(intent.getOrderId())
-                            .idempotencyKey(intent.getIdempotencyKey() + ":va-issue")
-                            .customerId(intent.getCustomerId())
-                            .amount(intent.getAmount())
-                            .currency(intent.getCurrency())
-                            .method(intent.getPaymentMethod())
-                            .orderName(intent.getOrderName())
-                            .tossPaymentKey(intent.getPaymentKey())
-                            .tossOrderId(intent.getOrderId())
-                            .tossIntentId(intent.getIntentId())
-                            .build()
-            );
-            if (vaResult != null
-                    && vaResult.observation() == com.example.payment.application.dto.PaymentGatewayResult.Observation.WAITING_FOR_DEPOSIT) {
-                return persistWaitingForDeposit(intent, vaResult);
-            }
-        }
-        CompleteReservationRequest completeRequest = toCompleteReservationRequest(intent);
-            CompleteReservationResponse response = completeReservationGateway.processCompleteReservation(completeRequest);
-
-            intent.setWorkflowId(response.getWorkflowId());
-            intent.setStatus(response.getStatus());
-            persistTerminalResponse(intent, response);
-            recordMarketplaceCheckout(intent, response);
-            stateWriter.recordResponse(intent.getIntentId(), response);
-            return response;
+            CompleteReservationRequest completeRequest = toCompleteReservationRequest(intent);
+            return recordOutcome(intent, completeReservationGateway.processCompleteReservation(completeRequest));
         } finally {
             if (isLockRequired) {
                 redisTemplate.execute(RELEASE_LOCK_SCRIPT, List.of(lockKey), lockOwner);
             }
         }
+    }
+
+    /**
+     * 입금 전인 가상계좌를 구매자가 취소한다.
+     *
+     * 계좌를 닫는 일은 워크플로가 토스에 확인하며 처리한다. 그 사이 입금됐으면 주문은 결제된 채로 진행된다.
+     * 아직 결과가 확정되지 않았으면 WAITING_FOR_DEPOSIT를 그대로 돌려준다.
+     *
+     * @return 입금을 기다리는 결제가 아니면 비어 있다
+     */
+    public Optional<TossPaymentIntentResponse> cancelWaitingDeposit(String intentId) {
+        TossPaymentIntent intent = repository.findById(intentId)
+                .orElseThrow(() -> new IllegalArgumentException("TOSS_PAYMENT_INTENT_NOT_FOUND"));
+        if (!WAITING_FOR_DEPOSIT.equals(intent.getStatus())) {
+            return Optional.empty();
+        }
+        if (depositWriter == null || !hasText(intent.getWorkflowId()) || !depositWriter.requestClose(intent.getOrderId())) {
+            throw new IllegalArgumentException("TOSS_PAYMENT_INTENT_CANNOT_BE_CANCELLED");
+        }
+        CompleteReservationResponse response = recoverIntent(intent, true);
+        if (response != null && "FAILED".equals(response.getStatus())) {
+            ticketingService.completeCheckout(intent.getSaleEventId(), intent.getSeatId(), intent.getCustomerId());
+        }
+        return repository.findById(intentId).map(this::toResponse);
     }
 
     @Transactional
@@ -430,8 +437,9 @@ public class TossPaymentIntentService {
     public CompleteReservationResponse getIntentStatus(String intentId) {
         TossPaymentIntent intent = repository.findById(intentId)
                 .orElseThrow(() -> new IllegalArgumentException("TOSS_PAYMENT_INTENT_NOT_FOUND"));
-        if (hasText(intent.getResponseBody())) return readResponse(intent.getResponseBody());
-        CompleteReservationResponse response = recoverIntent(intent);
+        CompleteReservationResponse finished = finishedResponse(intent);
+        if (finished != null) return finished;
+        CompleteReservationResponse response = recoverIntent(intent, false);
         if (response != null) return response;
         return CompleteReservationResponse.builder().workflowId(intent.getWorkflowId())
                 .status(Set.of("FAILED", "CANCELLED", "CANCELED").contains(intent.getStatus()) ? intent.getStatus() : "PENDING")
@@ -441,12 +449,12 @@ public class TossPaymentIntentService {
 
     public int reconcileRecoverableIntents(LocalDateTime cutoff) {
         List<TossPaymentIntent> intents = repository.findRecoverableIntents(
-                Set.of("AUTHENTICATED", "WAITING_FOR_DEPOSIT", "PENDING", "UNKNOWN"),
+                Set.of("AUTHENTICATED", WAITING_FOR_DEPOSIT, "PENDING", "UNKNOWN"),
                 cutoff
         );
         int recovered = 0;
         for (TossPaymentIntent intent : intents) {
-            CompleteReservationResponse response = recoverIntent(intent);
+            CompleteReservationResponse response = recoverIntent(intent, false);
             if (response != null) {
                 recovered++;
             }
@@ -454,54 +462,8 @@ public class TossPaymentIntentService {
         return recovered;
     }
 
-    @Transactional
-    public void recordWaitingForDepositFromProvider(com.example.payment.application.dto.PaymentGatewayResult observed) {
-        if (observed == null) {
-            return;
-        }
-        TossPaymentIntent intent = hasText(observed.getTransactionId())
-                ? repository.findByPaymentKey(observed.getTransactionId()).orElse(null)
-                : null;
-        if (intent == null && hasText(observed.getOrderId())) {
-            intent = repository.findByOrderId(observed.getOrderId()).orElse(null);
-        }
-        if (intent != null && !"SUCCESS".equals(intent.getStatus())) {
-            persistWaitingForDeposit(intent, observed);
-        }
-    }
-
-    private CompleteReservationResponse persistWaitingForDeposit(
-            TossPaymentIntent intent,
-            com.example.payment.application.dto.PaymentGatewayResult result
-    ) {
-        CompleteReservationResponse waiting = CompleteReservationResponse.waitingForDeposit(
-                intent.getInventoryReservationId(),
-                intent.getOrderId(),
-                null,
-                hasText(result.getTransactionId()) ? result.getTransactionId() : intent.getPaymentKey(),
-                intent.getProductId(),
-                intent.getQuantity(),
-                intent.getAmount(),
-                intent.getCurrency(),
-                result.getVirtualAccountBank(),
-                result.getVirtualAccountNumber(),
-                result.getVirtualAccountDueDate(),
-                result.getDepositorName()
-        );
-        TossPaymentIntent updated = stateWriter.recordWaitingForDeposit(
-                intent.getIntentId(),
-                result.getTransactionId(),
-                result.getVirtualAccountBank(),
-                result.getVirtualAccountNumber(),
-                result.getVirtualAccountDueDate(),
-                result.getDepositorName(),
-                waiting
-        );
-        return toWaitingForDepositResponse(updated);
-    }
-
     private CompleteReservationResponse toWaitingForDepositResponse(TossPaymentIntent intent) {
-        return CompleteReservationResponse.waitingForDeposit(
+        CompleteReservationResponse waiting = CompleteReservationResponse.waitingForDeposit(
                 intent.getInventoryReservationId(),
                 intent.getOrderId(),
                 null,
@@ -515,6 +477,8 @@ public class TossPaymentIntentService {
                 intent.getVirtualAccountDueDate(),
                 intent.getDepositorName()
         );
+        waiting.setWorkflowId(intent.getWorkflowId());
+        return waiting;
     }
 
     public CompleteReservationResponse recoverIntentByProviderReference(String paymentKey, String orderId) {
@@ -529,11 +493,13 @@ public class TossPaymentIntentService {
                     .amount(intent.getAmount()).build());
         }
 
-        if (intent.getResponseBody() != null && !intent.getResponseBody().isBlank()) {
-            return readResponse(intent.getResponseBody());
+        CompleteReservationResponse finished = finishedResponse(intent);
+        if (finished != null) {
+            return finished;
         }
 
-        CompleteReservationResponse response = recoverIntent(intent);
+        // 결제사 상태가 바뀌었다는 신호다. 워크플로가 다음 조회 시각까지 기다리지 않게 깨운다.
+        CompleteReservationResponse response = recoverIntent(intent, true);
         if (response != null) {
             return response;
         }
@@ -545,46 +511,44 @@ public class TossPaymentIntentService {
                 .build();
     }
 
-    private CompleteReservationResponse recoverIntent(TossPaymentIntent intent) {
-        if ("WAITING_FOR_DEPOSIT".equals(intent.getStatus())) {
-            if (tossPaymentsGateway != null && hasText(intent.getPaymentKey())) {
-                com.example.payment.application.dto.PaymentGatewayResult observed =
-                        tossPaymentsGateway.getPaymentStatus(intent.getPaymentKey());
-                if (observed != null
-                        && observed.observation() == com.example.payment.application.dto.PaymentGatewayResult.Observation.WAITING_FOR_DEPOSIT) {
-                    return persistWaitingForDeposit(intent, observed);
-                }
-                if (observed != null
-                        && observed.observation() == com.example.payment.application.dto.PaymentGatewayResult.Observation.REJECTED) {
-                    return CompleteReservationResponse.builder()
-                            .status("CANCELLED")
-                            .phase("CANCELLED")
-                            .message(observed.getErrorMessage())
-                            .build();
-                }
-                if (observed == null
-                        || observed.observation() != com.example.payment.application.dto.PaymentGatewayResult.Observation.APPROVED) {
-                    return toWaitingForDepositResponse(intent);
-                }
-            } else {
-                return toWaitingForDepositResponse(intent);
-            }
-        }
+    /** @param recheck 결제사 상태를 지금 다시 조회하도록 워크플로를 깨운다. */
+    private CompleteReservationResponse recoverIntent(TossPaymentIntent intent, boolean recheck) {
         CompleteReservationResponse response = null;
         if (hasText(intent.getWorkflowId())) {
-            response = refreshWorkflowStatus(intent);
+            response = recheck
+                    ? completeReservationGateway.recheckPayment(intent.getWorkflowId())
+                    : completeReservationGateway.getWorkflowStatus(intent.getWorkflowId());
         } else if (hasText(intent.getPaymentKey())) {
             response = completeReservationGateway.processCompleteReservation(toCompleteReservationRequest(intent));
-            intent.setWorkflowId(response.getWorkflowId());
-            intent.setStatus(response.getStatus());
         }
         if (response == null) {
+            return WAITING_FOR_DEPOSIT.equals(intent.getStatus()) ? toWaitingForDepositResponse(intent) : null;
+        }
+        return recordOutcome(intent, response);
+    }
+
+    private CompleteReservationResponse recordOutcome(TossPaymentIntent intent, CompleteReservationResponse response) {
+        if (isTerminal(response)) {
+            recordMarketplaceCheckout(intent, response);
+        }
+        stateWriter.recordResponse(intent.getIntentId(), response);
+        if (isTerminal(response)) {
+            return response;
+        }
+        // 발급된 계좌는 워크플로가 의도에 적는다. 다시 읽어야 구매자에게 계좌번호를 보여 줄 수 있다.
+        return repository.findById(intent.getIntentId())
+                .filter(current -> WAITING_FOR_DEPOSIT.equals(current.getStatus()))
+                .map(this::toWaitingForDepositResponse)
+                .orElse(response);
+    }
+
+    /** 끝난 결제의 저장된 응답. 예전 버전이 저장한 입금 대기 응답은 끝난 것이 아니므로 쓰지 않는다. */
+    private CompleteReservationResponse finishedResponse(TossPaymentIntent intent) {
+        if (!hasText(intent.getResponseBody())) {
             return null;
         }
-        persistTerminalResponse(intent, response);
-        recordMarketplaceCheckout(intent, response);
-        stateWriter.recordResponse(intent.getIntentId(), response);
-        return response;
+        CompleteReservationResponse stored = readResponse(intent.getResponseBody());
+        return isTerminal(stored) ? stored : null;
     }
 
     private TossPaymentIntent findIntentByProviderReference(String paymentKey, String orderId) {
@@ -813,7 +777,7 @@ public class TossPaymentIntentService {
     private void ensureNoActiveCheckoutIntent(String sourceId) {
         long activeCount = repository.countActiveMarketplaceSource(
                 sourceId,
-                ACTIVE_INTENT_STATUSES,
+                TossPaymentIntent.ACTIVE_STATUSES,
                 LocalDateTime.now()
         );
         if (activeCount > 0) {
@@ -902,6 +866,8 @@ public class TossPaymentIntentService {
                 .virtualAccountNumber(intent.getVirtualAccountNumber())
                 .virtualAccountDueDate(intent.getVirtualAccountDueDate())
                 .depositorName(intent.getDepositorName())
+                .virtualAccountValidHours(VirtualAccountPolicy.isVirtualAccount(intent.getPaymentMethod())
+                        ? tossProperties.getVirtualAccountValidHours() : null)
                 .expiresAt(intent.getExpiresAt())
                 .build();
     }
@@ -941,30 +907,6 @@ public class TossPaymentIntentService {
             return objectMapper.readValue(responseBody, CompleteReservationResponse.class);
         } catch (Exception e) {
             throw new IllegalStateException("Stored Toss payment response is invalid", e);
-        }
-    }
-
-    private CompleteReservationResponse refreshWorkflowStatus(TossPaymentIntent intent) {
-        CompleteReservationResponse response = completeReservationGateway.getWorkflowStatus(intent.getWorkflowId());
-        if (response == null) {
-            return null;
-        }
-        intent.setStatus(response.getStatus());
-        if (hasText(response.getWorkflowId())) {
-            intent.setWorkflowId(response.getWorkflowId());
-        }
-        return response;
-    }
-
-    private void persistTerminalResponse(TossPaymentIntent intent, CompleteReservationResponse response) {
-        if (!isTerminal(response)) {
-            intent.setResponseBody(null);
-            return;
-        }
-        try {
-            intent.setResponseBody(objectMapper.writeValueAsString(response));
-        } catch (Exception e) {
-            intent.setResponseBody(null);
         }
     }
 

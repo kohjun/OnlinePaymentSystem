@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, CheckCircle2, ChevronLeft, ChevronRight, Flag, Gavel, Loader2, LockKeyhole, LogIn, Radio, ShieldCheck, Star, Ticket, Users } from 'lucide-react';
 import { ApiError, api, openTossPayment } from './api';
 import { formatMoney } from './EventCard';
+import { EMPTY_REFUND_ACCOUNT, RefundAccountFields, refundAccountError } from './RefundAccount';
 import { TicketPanel } from './TicketPanel';
-import type { AuctionStatus, Identity, ListingMedia, MarketplaceEvent, PaymentMethodChoice, RaffleStatus, SellerReview } from './types';
+import type { AuctionStatus, Identity, ListingMedia, MarketplaceEvent, PaymentMethodChoice, RaffleStatus, RefundAccount, SellerReview } from './types';
 
 const PAYMENT_METHOD_OPTIONS: { value: PaymentMethodChoice; label: string; feeHint: string }[] = [
   { value: 'CREDIT_CARD', label: '신용·체크카드', feeHint: 'PG 3.2%' },
@@ -12,18 +13,18 @@ const PAYMENT_METHOD_OPTIONS: { value: PaymentMethodChoice; label: string; feeHi
   { value: 'TOSS_PAY', label: '토스페이', feeHint: 'PG 3.0%' },
 ];
 
-function PaymentMethodSelector({
-  value,
-  onChange,
-  virtualAccountEnabled,
-  disabled,
-}: {
-  value: PaymentMethodChoice;
-  onChange: (next: PaymentMethodChoice) => void;
+/** 결제수단과, 가상계좌일 때만 필요한 환불 계좌. 세 가지 판매 방식의 화면이 함께 쓴다. */
+interface PaymentChoice {
+  paymentMethod: PaymentMethodChoice;
+  setPaymentMethod: (next: PaymentMethodChoice) => void;
+  refundAccount: RefundAccount;
+  setRefundAccount: (next: RefundAccount) => void;
   virtualAccountEnabled: boolean;
-  disabled?: boolean;
-}) {
-  return (
+}
+
+function PaymentMethodSelector({ paymentMethod: value, setPaymentMethod: onChange, refundAccount, setRefundAccount,
+  virtualAccountEnabled, disabled }: PaymentChoice & { disabled?: boolean }) {
+  return (<>
     <div className="payment-method-picker" role="group" aria-label="결제 수단 선택">
       {PAYMENT_METHOD_OPTIONS.filter(option => virtualAccountEnabled || option.value !== 'VIRTUAL_ACCOUNT').map(option => (
         <button
@@ -39,7 +40,8 @@ function PaymentMethodSelector({
         </button>
       ))}
     </div>
-  );
+    {value === 'VIRTUAL_ACCOUNT' && <RefundAccountFields value={refundAccount} onChange={setRefundAccount} disabled={disabled} />}
+  </>);
 }
 
 interface Props {
@@ -65,8 +67,10 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
   const [imageIndex, setImageIndex] = useState(0);
   const [selectedMethod, setPaymentMethod] = useState<PaymentMethodChoice>('CREDIT_CARD');
   const [virtualAccountEnabled, setVirtualAccountEnabled] = useState(false);
+  const [refundAccount, setRefundAccount] = useState<RefundAccount>(EMPTY_REFUND_ACCOUNT);
   // 선택지에서 사라진 가상계좌가 선택된 채로 결제되지 않게 한다.
   const paymentMethod = !virtualAccountEnabled && selectedMethod === 'VIRTUAL_ACCOUNT' ? 'CREDIT_CARD' : selectedMethod;
+  const paymentChoice: PaymentChoice = { paymentMethod, setPaymentMethod, refundAccount, setRefundAccount, virtualAccountEnabled };
 
   useEffect(() => {
     let cancelled = false;
@@ -172,6 +176,9 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
     amount: number,
     options?: { seatId?: string; digitalDelivery?: boolean; paymentMethod?: PaymentMethodChoice }
   ) => performAuthenticated(async actor => {
+    const chosenMethod = options?.paymentMethod ?? paymentMethod;
+    const refundAccountProblem = chosenMethod === 'VIRTUAL_ACCOUNT' ? refundAccountError(refundAccount) : undefined;
+    if (refundAccountProblem) throw new ApiError(refundAccountProblem, 422, 'REFUND_ACCOUNT_REQUIRED');
     let shippingAddressId: string | undefined;
     if (!options?.digitalDelivery) {
       const addresses = await api.addresses();
@@ -180,11 +187,11 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
         throw new ApiError('결제 전에 기본 배송지를 등록해 주세요.', 409, 'DEFAULT_SHIPPING_ADDRESS_REQUIRED');
       }
     }
-    const chosenMethod = options?.paymentMethod ?? paymentMethod;
     const intent = await api.createIntent(event.saleEventId, type, amount, {
       seatId: options?.seatId,
       shippingAddressId,
-      paymentMethod: chosenMethod
+      paymentMethod: chosenMethod,
+      refundAccount: chosenMethod === 'VIRTUAL_ACCOUNT' ? refundAccount : undefined
     });
     await openTossPayment(
       intent,
@@ -257,7 +264,7 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
           {(event.saleType === 'FIXED_PRICE' || event.saleType === 'DROP') && !isTicketEvent && (
             <div className="action-panel">
               <div className="stock-line"><span>구매 가능 수량</span><strong>{event.availableQuantity.toLocaleString('ko-KR')}개</strong></div>
-              <PaymentMethodSelector value={paymentMethod} onChange={setPaymentMethod} virtualAccountEnabled={virtualAccountEnabled} disabled={busy} />
+              <PaymentMethodSelector {...paymentChoice} disabled={busy} />
               <button className="primary-button" disabled={busy || event.status !== 'LIVE' || event.availableQuantity < 1}
                       onClick={() => void checkout('DIRECT', event.price)}>
                 {busy ? <Loader2 className="spin" /> : identity ? <LockKeyhole /> : <LogIn />} {identity ? 'Toss로 안전하게 결제' : '로그인 후 구매'}
@@ -266,15 +273,16 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
           )}
 
           {isTicketEvent && <TicketPanel event={event} checkoutBusy={busy} notify={notify} virtualAccountEnabled={virtualAccountEnabled}
+            refundAccount={refundAccount} setRefundAccount={setRefundAccount}
             checkout={(seatId, seatPaymentMethod) => checkout('DIRECT', event.price, { seatId, digitalDelivery: true, paymentMethod: seatPaymentMethod })} />}
 
           {event.saleType === 'AUCTION' && <AuctionPanel status={auction} bidAmount={bidAmount} setBidAmount={setBidAmount}
             busy={busy} authenticated={Boolean(identity)} secondsRemaining={secondsRemaining} placeBid={placeBid}
-            paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} virtualAccountEnabled={virtualAccountEnabled}
+            payment={paymentChoice}
             checkout={() => void checkout('AUCTION_WINNER', auction?.highestBid ?? event.price)} />}
 
           {event.saleType === 'RAFFLE' && <RafflePanel status={raffle} busy={busy} authenticated={Boolean(identity)} enter={enterRaffle}
-            paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} virtualAccountEnabled={virtualAccountEnabled}
+            payment={paymentChoice}
             checkout={() => void checkout('RAFFLE_WINNER', event.price)} />}
         </div>
       </div>
@@ -293,11 +301,10 @@ export function EventDetail({ event, identity, onClose, onRequireAuthentication,
   );
 }
 
-function AuctionPanel({ status, bidAmount, setBidAmount, busy, authenticated, secondsRemaining, placeBid, paymentMethod, setPaymentMethod, virtualAccountEnabled, checkout }: {
+function AuctionPanel({ status, bidAmount, setBidAmount, busy, authenticated, secondsRemaining, placeBid, payment, checkout }: {
   status?: AuctionStatus; bidAmount: string; setBidAmount: (value: string) => void; busy: boolean;
   authenticated: boolean; secondsRemaining?: number; placeBid: () => void;
-  paymentMethod: PaymentMethodChoice; setPaymentMethod: (method: PaymentMethodChoice) => void;
-  virtualAccountEnabled: boolean; checkout: () => void;
+  payment: PaymentChoice; checkout: () => void;
 }) {
   if (!status) return <div className="action-panel loading-line"><Loader2 className="spin" />경매 상태 확인 중</div>;
   return <div className="action-panel">
@@ -313,7 +320,7 @@ function AuctionPanel({ status, bidAmount, setBidAmount, busy, authenticated, se
     </form>}
     {status.closed && status.currentUserWinning && status.checkoutAvailable && (
       <>
-        <PaymentMethodSelector value={paymentMethod} onChange={setPaymentMethod} virtualAccountEnabled={virtualAccountEnabled} disabled={busy} />
+        <PaymentMethodSelector {...payment} disabled={busy} />
         <button className="primary-button" disabled={busy} onClick={checkout}><LockKeyhole />낙찰 상품 결제</button>
       </>
     )}
@@ -327,10 +334,9 @@ function AuctionPanel({ status, bidAmount, setBidAmount, busy, authenticated, se
   </div>;
 }
 
-function RafflePanel({ status, busy, authenticated, enter, paymentMethod, setPaymentMethod, virtualAccountEnabled, checkout }: {
+function RafflePanel({ status, busy, authenticated, enter, payment, checkout }: {
   status?: RaffleStatus; busy: boolean; authenticated: boolean; enter: () => void;
-  paymentMethod: PaymentMethodChoice; setPaymentMethod: (method: PaymentMethodChoice) => void;
-  virtualAccountEnabled: boolean; checkout: () => void;
+  payment: PaymentChoice; checkout: () => void;
 }) {
   if (!status) return <div className="action-panel loading-line"><Loader2 className="spin" />래플 상태 확인 중</div>;
   return <div className="action-panel">
@@ -342,7 +348,7 @@ function RafflePanel({ status, busy, authenticated, enter, paymentMethod, setPay
     {!status.drawn && status.entered && <div className="result-notice result-notice--success"><CheckCircle2 />응모가 완료되었습니다.</div>}
     {status.drawn && status.winner && status.checkoutStatus === 'PENDING' && (
       <>
-        <PaymentMethodSelector value={paymentMethod} onChange={setPaymentMethod} virtualAccountEnabled={virtualAccountEnabled} disabled={busy} />
+        <PaymentMethodSelector {...payment} disabled={busy} />
         <button className="primary-button" disabled={busy} onClick={checkout}><LockKeyhole />당첨 상품 결제</button>
       </>
     )}

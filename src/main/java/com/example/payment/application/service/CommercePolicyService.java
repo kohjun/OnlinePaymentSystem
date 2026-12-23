@@ -1,5 +1,6 @@
 package com.example.payment.application.service;
 
+import com.example.payment.domain.entity.TossPaymentIntent;
 import com.example.payment.domain.model.marketplace.MarketplaceOrderStatus;
 import com.example.payment.domain.model.marketplace.SaleEvent;
 import com.example.payment.domain.model.marketplace.SellerProfile;
@@ -19,8 +20,6 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class CommercePolicyService {
 
-    private static final Set<String> ACTIVE_INTENT_STATUSES =
-            Set.of("READY", "AUTHENTICATED", "PENDING", "UNKNOWN");
     private static final Set<MarketplaceOrderStatus> COUNTED_ORDER_STATUSES =
             Set.of(MarketplaceOrderStatus.PAID, MarketplaceOrderStatus.PARTIALLY_REFUNDED);
 
@@ -58,7 +57,7 @@ public class CommercePolicyService {
         long completed = marketplaceOrderRepository.sumCompletedQuantityForCustomer(
                 event.getSaleEventId(), actor.customerId(), COUNTED_ORDER_STATUSES);
         long active = tossPaymentIntentRepository.sumActiveMarketplaceQuantityForCustomer(
-                event.getSaleEventId(), actor.customerId(), ACTIVE_INTENT_STATUSES, LocalDateTime.now());
+                event.getSaleEventId(), actor.customerId(), TossPaymentIntent.ACTIVE_STATUSES, LocalDateTime.now());
         if (completed + active + requestedQuantity > limit) {
             throw new MarketplaceCheckoutException(
                     HttpStatus.CONFLICT,
@@ -66,8 +65,8 @@ public class CommercePolicyService {
                     "고객별 구매 가능 수량을 초과했습니다."
             );
         }
-        if (tossPaymentIntentRepository.countBySaleEventIdAndCustomerIdAndStatusInAndExpiresAtAfter(
-                event.getSaleEventId(), actor.customerId(), ACTIVE_INTENT_STATUSES, LocalDateTime.now()) > 0) {
+        if (tossPaymentIntentRepository.countActiveCheckoutsForCustomer(
+                event.getSaleEventId(), actor.customerId(), TossPaymentIntent.ACTIVE_STATUSES, LocalDateTime.now()) > 0) {
             throw new MarketplaceCheckoutException(
                     HttpStatus.CONFLICT,
                     "CHECKOUT_ALREADY_IN_PROGRESS",

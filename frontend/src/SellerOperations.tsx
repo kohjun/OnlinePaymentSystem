@@ -13,6 +13,7 @@ import {
   WalletCards
 } from 'lucide-react';
 import { api } from './api';
+import { KOREAN_BANKS } from './banks';
 import { cancellationLabel } from './cancellationStatus';
 import { formatMoney } from './EventCard';
 import type {
@@ -27,19 +28,6 @@ import type {
   SellerPayoutStatus,
   SettlementStatement
 } from './types';
-
-const KOREAN_BANKS: { code: string; name: string }[] = [
-  { code: '004', name: 'KB국민은행' },
-  { code: '088', name: '신한은행' },
-  { code: '020', name: '우리은행' },
-  { code: '081', name: '하나은행' },
-  { code: '003', name: 'IBK기업은행' },
-  { code: '011', name: 'NH농협은행' },
-  { code: '090', name: '카카오뱅크' },
-  { code: '089', name: '케이뱅크' },
-  { code: '092', name: '토스뱅크' },
-  { code: '071', name: '우체국' },
-];
 
 const providerSellerLabels: Record<ProviderSellerStatus, string> = {
   UNREGISTERED: 'Toss 셀러 미등록',
@@ -144,6 +132,7 @@ export function SellerOrders({ sellerId, notify }: { sellerId: string; notify: N
               {order.cancellationStatus ? <span className="seller-order-alert"><CircleAlert />{cancellationLabel(order.cancellationStatus)}</span>
                 : order.status !== 'PAID' ? <span>{order.status}</span>
                 : order.disputedAt ? <span className="seller-order-alert"><CircleAlert />분쟁 처리 중</span>
+                : order.depositReversed ? <span className="seller-order-alert"><CircleAlert />입금 취소 · 발송 보류</span>
                 : order.fulfillmentStatus === 'READY_TO_FULFILL' ? <><button className="secondary-button" disabled={busyOrderId === order.marketplaceOrderId} onClick={() => void update(order.marketplaceOrderId, 'PROCESSING')}><PackageCheck />포장 시작</button><button className="secondary-button" disabled={busyOrderId === order.marketplaceOrderId} onClick={() => void cancel(order.marketplaceOrderId)}><CircleX />판매 취소</button></>
                   : order.fulfillmentStatus === 'PROCESSING' ? <><button className="secondary-button" onClick={() => setShipping({ orderId: order.marketplaceOrderId, carrier: '', trackingNumber: '' })}><Truck />송장 등록</button><button className="secondary-button" disabled={busyOrderId === order.marketplaceOrderId} onClick={() => void cancel(order.marketplaceOrderId)}><CircleX />판매 취소</button></>
                     : null}

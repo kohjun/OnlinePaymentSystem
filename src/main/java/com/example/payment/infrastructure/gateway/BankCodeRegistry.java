@@ -43,6 +43,23 @@ public final class BankCodeRegistry {
     private BankCodeRegistry() {
     }
 
+    /**
+     * 결제 API(refundReceiveAccount)가 받는 두 자리 은행 코드로 바꾼다. 지급대행 API와 화면은 세 자리를 쓴다.
+     * 국민은행만 숫자가 다르다(004 → 06).
+     *
+     * @return 등록되지 않은 은행이면 null
+     */
+    public static String toPaymentsCode(String bankCode) {
+        if (bankCode == null || !BANKS.containsKey(bankCode.trim())) {
+            return null;
+        }
+        String trimmed = bankCode.trim();
+        if ("004".equals(trimmed) || "04".equals(trimmed)) {
+            return "06";
+        }
+        return trimmed.length() == 3 ? trimmed.substring(1) : trimmed;
+    }
+
     public static String resolveBankName(String bankCode, String fallback) {
         if (bankCode == null || bankCode.isBlank()) {
             return fallback;

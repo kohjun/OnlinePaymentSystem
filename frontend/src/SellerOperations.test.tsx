@@ -31,6 +31,18 @@ describe('Seller operations', () => {
     expect(api.updateFulfillment).toHaveBeenCalledWith('SELLER-1', 'MORD-1', 'PROCESSING', undefined, undefined);
   });
 
+  it('tells the seller to hold an order whose deposit was reversed', async () => {
+    vi.mocked(api.sellerOrders).mockResolvedValue([{
+      marketplaceOrderId: 'MORD-1', sellerId: 'SELLER-1', amount: 55000, currency: 'KRW', status: 'PAID',
+      fulfillmentStatus: 'READY_TO_FULFILL', depositReversed: true, createdAt: '2026-07-18T10:00:00'
+    }]);
+
+    render(<SellerOrders sellerId="SELLER-1" notify={vi.fn()} />);
+
+    expect(await screen.findByText('입금 취소 · 발송 보류')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '포장 시작' })).not.toBeInTheDocument();
+  });
+
   it('renders the empty payout account and ledger states', async () => {
     vi.mocked(api.sellerPayoutAccount).mockResolvedValue(undefined);
     vi.mocked(api.sellerPayouts).mockResolvedValue([]);

@@ -1,5 +1,9 @@
 package com.example.payment.application.service;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import com.example.payment.domain.repository.TossPaymentIntentRepository;
+import com.example.payment.domain.entity.TossPaymentIntent;
+import com.example.payment.application.dto.PaymentRefundResult;
 import com.example.payment.application.dto.PaymentGatewayResult;
 import com.example.payment.domain.entity.*;
 import com.example.payment.domain.repository.*;
@@ -20,6 +24,12 @@ public class RefundLedgerWriter {
     private final OutboxEventService outboxEventService;
     private final ProviderCancellationRepository receipts;
     private final MarketplaceOrderRepository orders;
+    private TossPaymentIntentRepository intents;
+
+    @Autowired
+    public void setIntents(TossPaymentIntentRepository intents) {
+        this.intents = intents;
+    }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public BeginResult begin(String paymentId, String idempotencyKey, String refundId) {
@@ -27,8 +37,23 @@ public class RefundLedgerWriter {
         PaymentRecord payment = paymentRepository.findByIdForUpdate(paymentId).orElse(null);
         if (payment == null) return terminal("PAYMENT_NOT_FOUND", null, null);
         RefundRecord existing = refundRepository.findByPaymentIdAndIdempotencyKey(paymentId, idempotencyKey).orElse(null);
-        if (existing != null) return terminal("SUCCEEDED".equals(existing.getStatus()) ? "REFUND_ALREADY_SUCCEEDED" : "REFUND_" + existing.getStatus(), payment, existing);
+        int accountVersion = refundAccountVersion(payment);
         var active = refundRepository.findByPaymentIdAndStatusInOrderByCreatedAtAsc(paymentId, Set.of("PROCESSING", "UNKNOWN"));
+        if (existing != null) {
+            if (active.isEmpty() && "FAILED".equals(existing.getStatus())
+                    && PaymentRefundResult.isAccountProblem(existing.getFailureReason())
+                    && accountVersion > existing.getRefundAccountVersion()) {
+                // 토스가 계좌 때문에 거절해 돈이 움직이지 않았고 구매자가 계좌를 고쳤다. 같은 환불 기록으로 다시 시도한다.
+                existing.setStatus("PROCESSING");
+                existing.setAttemptCount(existing.getAttemptCount() + 1);
+                existing.setRefundAccountVersion(accountVersion);
+                existing.setFailureReason(null);
+                existing.setUpdatedAt(LocalDateTime.now());
+                return new BeginResult(true, "REFUND_PROCESSING", "Refund retried with corrected account", payment,
+                        refundRepository.saveAndFlush(existing));
+            }
+            return terminal("SUCCEEDED".equals(existing.getStatus()) ? "REFUND_ALREADY_SUCCEEDED" : "REFUND_" + existing.getStatus(), payment, existing);
+        }
         if (!active.isEmpty()) return terminal("REFUND_PROCESSING", payment, active.get(0));
         if ("REFUNDED".equals(payment.getStatus())) return terminal("REFUND_ALREADY_SUCCEEDED", payment, null);
         if (!Set.of("APPROVED", "COMPLETED", "PARTIALLY_REFUNDED", "REFUND_FAILED").contains(payment.getStatus())) {
@@ -37,7 +62,7 @@ public class RefundLedgerWriter {
         BigDecimal amount = payment.getAmount().subtract(receipts.sumByPaymentId(paymentId));
         RefundRecord refund = refundRepository.saveAndFlush(RefundRecord.builder().refundId(refundId)
                 .paymentId(paymentId).idempotencyKey(idempotencyKey).amount(amount).currency(payment.getCurrency())
-                .status("PROCESSING").attemptCount(1).createdAt(LocalDateTime.now())
+                .status("PROCESSING").attemptCount(1).refundAccountVersion(accountVersion).createdAt(LocalDateTime.now())
                 .sourceType(idempotencyKey.startsWith("saga-") ? "SAGA" : idempotencyKey.startsWith("order-cancel-") ? "CANCELLATION"
                         : idempotencyKey.startsWith("dispute-") ? "DISPUTE" : "ADMIN")
                 .sourceId(idempotencyKey).build());
@@ -143,6 +168,10 @@ public class RefundLedgerWriter {
                 || observation.getBalanceAmount().compareTo(payment.getAmount()) > 0) {
             throw new IllegalStateException("Provider refund observation could not be verified");
         }
+    }
+    private int refundAccountVersion(PaymentRecord payment) {
+        return intents == null ? 0 : intents.findByOrderId(payment.getOrderId())
+                .map(TossPaymentIntent::getRefundAccountVersion).orElse(0);
     }
     private PaymentRecord requirePayment(String id) { return paymentRepository.findByIdForUpdate(id).orElseThrow(); }
     private RefundRecord requireRefund(RefundRecord refund) { return refundRepository.findById(refund.getRefundId()).orElseThrow(); }

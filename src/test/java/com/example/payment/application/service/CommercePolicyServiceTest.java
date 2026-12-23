@@ -67,7 +67,7 @@ class CommercePolicyServiceTest {
     @Test
     void rejectsSecondActiveIntentForSameCustomerAndEvent() {
         SaleEvent event = event(2);
-        when(intentRepository.countBySaleEventIdAndCustomerIdAndStatusInAndExpiresAtAfter(
+        when(intentRepository.countActiveCheckoutsForCustomer(
                 eq("EVT-1"), eq("CUST-1"), any(), any(LocalDateTime.class)))
                 .thenReturn(1L);
 

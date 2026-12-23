@@ -16,7 +16,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 
 /**
- * 정산 계좌번호 암호화. 토스 보안 키를 교체해도 저장된 번호를 읽을 수 있도록 전용 키를 쓴다.
+ * 판매자 정산 계좌와 구매자 환불 계좌의 계좌번호 암호화. 토스 보안 키를 교체해도 저장된 번호를 읽을 수 있도록 전용 키를 쓴다.
  *
  * v1은 토스 보안 키(없으면 개발용 키)로 암호화한 이전 형식이다. 읽기만 하고, 새로 쓸 때는 항상 v2로 쓴다.
  */
@@ -65,7 +65,7 @@ public class PayoutAccountNumberCipher {
         }
     }
 
-    /** 저장된 번호를 읽는다. 형식이 다르거나 키가 맞지 않으면 null이며, 판매자에게 다시 입력받아야 한다. */
+    /** 저장된 번호를 읽는다. 형식이 다르거나 키가 맞지 않으면 null이며, 계좌 주인에게 다시 입력받아야 한다. */
     public String decrypt(String ciphertext) {
         if (ciphertext == null) {
             return null;

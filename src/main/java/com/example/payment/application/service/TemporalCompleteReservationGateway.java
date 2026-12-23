@@ -6,6 +6,7 @@ import com.example.payment.presentation.dto.request.CompleteReservationRequest;
 import com.example.payment.presentation.dto.response.CompleteReservationResponse;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowExecutionAlreadyStarted;
+import io.temporal.client.WorkflowNotFoundException;
 import io.temporal.client.WorkflowOptions;
 import io.temporal.client.WorkflowStub;
 import lombok.RequiredArgsConstructor;
@@ -23,6 +24,8 @@ import java.util.concurrent.TimeoutException;
 @RequiredArgsConstructor
 @ConditionalOnProperty(name = "app.temporal.enabled", havingValue = "true", matchIfMissing = true)
 public class TemporalCompleteReservationGateway implements CompleteReservationGateway {
+
+    private static final long DEPOSIT_POLL_MILLIS = 500;
 
     private final WorkflowClient workflowClient;
     private final TemporalProperties temporalProperties;
@@ -55,11 +58,8 @@ public class TemporalCompleteReservationGateway implements CompleteReservationGa
         }
 
         try {
-            CompleteReservationResponse response = WorkflowStub.fromTyped(workflow).getResult(
-                    temporalProperties.getResultWaitTimeoutSeconds(),
-                    TimeUnit.SECONDS,
-                    CompleteReservationResponse.class
-            );
+            CompleteReservationResponse response = awaitResult(WorkflowStub.fromTyped(workflow),
+                    VirtualAccountPolicy.isVirtualAccount(request.getPaymentInfo().getPaymentMethod()));
             idempotencyService.recordResponse(request, response);
             return response;
         } catch (TimeoutException e) {
@@ -78,6 +78,55 @@ public class TemporalCompleteReservationGateway implements CompleteReservationGa
                     .build();
             idempotencyService.recordResponse(request, response);
             return response;
+        }
+    }
+
+    /**
+     * 가상계좌는 입금될 때까지 워크플로가 끝나지 않는다. 계좌가 발급되면 남은 시간을 기다리지 않고 바로 돌려준다.
+     */
+    private CompleteReservationResponse awaitResult(WorkflowStub workflow, boolean virtualAccount) throws TimeoutException {
+        long remainingMillis = TimeUnit.SECONDS.toMillis(temporalProperties.getResultWaitTimeoutSeconds());
+        if (!virtualAccount) {
+            return workflow.getResult(remainingMillis, TimeUnit.MILLISECONDS, CompleteReservationResponse.class);
+        }
+        while (true) {
+            long slice = Math.min(remainingMillis, DEPOSIT_POLL_MILLIS);
+            try {
+                return workflow.getResult(slice, TimeUnit.MILLISECONDS, CompleteReservationResponse.class);
+            } catch (TimeoutException running) {
+                remainingMillis -= slice;
+                if (remainingMillis <= 0 || waitingForDeposit(workflow)) {
+                    throw running;
+                }
+            }
+        }
+    }
+
+    private boolean waitingForDeposit(WorkflowStub workflow) {
+        try {
+            return "PENDING:WAITING_FOR_DEPOSIT".equals(workflow.query("getStatus", String.class));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    @Override
+    public CompleteReservationResponse recheckPayment(String workflowId) {
+        try {
+            WorkflowStub workflow = workflowClient.newUntypedWorkflowStub(workflowId);
+            try {
+                workflow.signal("recheckPayment");
+            } catch (WorkflowNotFoundException finished) {
+                // 이미 끝난 워크플로는 신호를 받지 않는다. 아래에서 저장된 결과를 읽는다.
+                log.debug("Workflow already finished: workflowId={}", workflowId);
+            }
+            return workflow.getResult(temporalProperties.getResultWaitTimeoutSeconds(), TimeUnit.SECONDS,
+                    CompleteReservationResponse.class);
+        } catch (TimeoutException running) {
+            return pending(workflowId, null, "workflow is still running");
+        } catch (RuntimeException unavailable) {
+            log.warn("Workflow recheck unavailable: workflowId={}", workflowId, unavailable);
+            return getWorkflowStatus(workflowId);
         }
     }
 

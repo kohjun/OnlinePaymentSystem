@@ -63,6 +63,10 @@ public class RefundRecord {
     @Column(name = "attempt_count", nullable = false)
     private int attemptCount;
 
+    /** 이 시도가 사용한 환불 계좌의 버전. 계좌가 고쳐지지 않았으면 거절된 환불을 다시 보내지 않는다. */
+    @Column(name = "refund_account_version", nullable = false)
+    private int refundAccountVersion;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 

@@ -4,6 +4,8 @@ import com.example.payment.application.dto.PaymentGatewayRequest;
 import com.example.payment.application.dto.PaymentGatewayResult;
 import com.example.payment.application.service.InventorySyncIssueService;
 import com.example.payment.application.service.RefundCoordinator;
+import com.example.payment.application.service.VirtualAccountDepositService;
+import com.example.payment.application.service.VirtualAccountPolicy;
 import com.example.payment.domain.entity.InventoryReservationRecord;
 import com.example.payment.domain.entity.OrderRecord;
 import com.example.payment.domain.entity.PaymentRecord;
@@ -20,6 +22,7 @@ import com.example.payment.presentation.dto.response.CompleteReservationResponse
 import io.temporal.activity.Activity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,6 +51,14 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
     private final com.example.payment.application.service.InventoryReleasePolicy releasePolicy;
     private final com.example.payment.application.service.RefundLedgerWriter refundWriter;
     private final com.example.payment.application.service.InventoryHoldService holds;
+    private VirtualAccountDepositService deposits;
+    private VirtualAccountPolicy virtualAccounts;
+
+    @Autowired
+    public void setVirtualAccountDependencies(VirtualAccountDepositService deposits, VirtualAccountPolicy virtualAccounts) {
+        this.deposits = deposits;
+        this.virtualAccounts = virtualAccounts;
+    }
 
     @Override
     @Transactional
@@ -100,6 +111,8 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
                 .customerId(command.getCustomerId())
                 .quantity(command.getQuantity())
                 .seatId(command.getSeatId())
+                // 승인 기록은 이 예약을 만든 결제 의도만 시작할 수 있다. 비워 두면 승인 요청이 나가지 못한다.
+                .claimedIntentId(command.getTossIntentId())
                 .status("RESERVED")
                 .authorizationState("NOT_STARTED")
                 .expiresAt(expiresAt)
@@ -200,13 +213,28 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
         } catch (Exception failure) {
             observation = PaymentGatewayResult.unknown("Provider authorization result unavailable");
         }
-        // Persistence errors must escape to Temporal; they are not evidence of provider rejection.
+        return recordObservation(command, observation);
+    }
+
+    /** Persistence errors must escape to Temporal; they are not evidence of provider rejection. */
+    private ReservationWorkflowStepResult recordObservation(ReservationWorkflowCommand command,
+                                                            PaymentGatewayResult observation) {
         PaymentRecord payment = paymentWriter.apply(command, observation);
+        if (deposits != null && isClosing(payment)) {
+            observation = deposits.closeAccount(payment);
+            payment = paymentWriter.applyAfterClose(command, observation);
+        }
         if (observation != null && (observation.observation() == PaymentGatewayResult.Observation.REFUNDED
-                || observation.observation() == PaymentGatewayResult.Observation.PARTIALLY_REFUNDED)) {
+                || observation.observation() == PaymentGatewayResult.Observation.PARTIALLY_REFUNDED)
+                && !observation.cancelledBeforeDeposit()) {
             payment = refundWriter.observe(command.getPaymentId(), observation, null, false).payment();
         }
         return paymentResult(payment, isApprovedPayment(payment.getStatus()), payment.getFailureReason());
+    }
+
+    /** 받아들일 수 없거나 기한이 지났거나 구매자가 취소한 계좌. */
+    private boolean isClosing(PaymentRecord payment) {
+        return "WAITING_FOR_DEPOSIT".equals(payment.getStatus()) && payment.getDepositCloseReason() != null;
     }
 
     @Override
@@ -321,6 +349,11 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
 
     @Override
     public RefundCompensationResult refundPayment(ReservationWorkflowCommand command, String reason) {
+        PaymentRecord payment = paymentRepository.findById(command.getPaymentId()).orElse(null);
+        if (payment != null && "FAILED".equals(payment.getStatus())) {
+            // 보상하는 사이 입금이 취소되고 다시 입금되지 않았다. 돌려줄 돈이 없다.
+            return RefundCompensationResult.builder().successful(true).status("NOTHING_TO_REFUND").build();
+        }
         RefundCoordinator.RefundOutcome outcome = refundCoordinator.refund(
                 command.getPaymentId(), "saga-" + command.getPaymentId(), reason);
         return RefundCompensationResult.builder()
@@ -369,6 +402,7 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
                         .approvalNumber(payment != null ? payment.getApprovalNumber() : null)
                         .amount(command.getAmount())
                         .currency(command.getCurrency())
+                        .paymentMethod(payment != null ? payment.getMethod() : command.getPaymentMethod())
                         .status(payment != null ? payment.getStatus() : "COMPLETED")
                         .processedAt(payment != null ? payment.getProcessedAt() : null)
                         .build())
@@ -401,8 +435,11 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
                 .gatewayName(payment.getGatewayName())
                 .amount(payment.getAmount())
                 .currency(payment.getCurrency())
-                .status(payment.getStatus())
+                // 닫는 중인 계좌는 입금을 기다리지 않는다. 결과가 확정될 때까지 짧은 간격으로 다시 조회한다.
+                .status(isClosing(payment) ? "UNKNOWN" : payment.getStatus())
                 .processedAt(payment.getProcessedAt())
+                .expiresAt(virtualAccounts != null && "WAITING_FOR_DEPOSIT".equals(payment.getStatus())
+                        ? virtualAccounts.deadline(payment) : null)
                 .build();
     }
 
@@ -422,12 +459,7 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
         } catch (Exception failure) {
             observation = PaymentGatewayResult.unknown("Provider status lookup unavailable");
         }
-        PaymentRecord payment = paymentWriter.apply(command, observation);
-        if (observation != null && (observation.observation() == PaymentGatewayResult.Observation.REFUNDED
-                || observation.observation() == PaymentGatewayResult.Observation.PARTIALLY_REFUNDED)) {
-            payment = refundWriter.observe(command.getPaymentId(), observation, null, false).payment();
-        }
-        return paymentResult(payment, isApprovedPayment(payment.getStatus()), payment.getFailureReason());
+        return recordObservation(command, observation);
     }
 
     private Map<String, Object> payload(ReservationWorkflowCommand command, String eventType) {

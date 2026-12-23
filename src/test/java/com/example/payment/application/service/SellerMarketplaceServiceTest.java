@@ -816,7 +816,7 @@ class SellerMarketplaceServiceTest {
         when(sellerRepository.findByOwnerUserId("USER-1")).thenReturn(Optional.of(seller));
         when(listingRepository.findByIdForUpdate("LIST-PAUSE")).thenReturn(Optional.of(listing));
         when(saleEventRepository.findByListingIdOrderByStartsAtDesc("LIST-PAUSE")).thenReturn(java.util.List.of(event));
-        when(tossPaymentIntentRepository.countBySaleEventIdAndStatusInAndExpiresAtAfter(eq("EVT-PAUSE"), any(), any()))
+        when(tossPaymentIntentRepository.countActiveCheckouts(eq("EVT-PAUSE"), any(), any()))
                 .thenReturn(0L);
         when(listingRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(saleEventRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));

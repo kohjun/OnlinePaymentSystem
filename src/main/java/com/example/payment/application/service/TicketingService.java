@@ -1,5 +1,6 @@
 package com.example.payment.application.service;
 
+import com.example.payment.domain.entity.TossPaymentIntent;
 import com.example.payment.domain.entity.InventoryReservationRecord;
 import com.example.payment.domain.model.marketplace.ListingStatus;
 import com.example.payment.domain.model.marketplace.MarketplaceListing;
@@ -183,11 +184,11 @@ public class TicketingService {
     public void release(String eventId, String seatId, String customerId) {
         TicketEvent ticketEvent = requireTicketEvent(eventId, false);
         validateSeat(ticketEvent.event(), seatId);
-        if (tossPaymentIntentRepository.existsBySaleEventIdAndSeatIdAndCustomerIdAndStatusInAndExpiresAtAfter(
+        if (tossPaymentIntentRepository.existsActiveSeatCheckout(
                 eventId,
                 seatId,
                 customerId,
-                List.of("READY", "AUTHENTICATED", "PENDING", "UNKNOWN"),
+                TossPaymentIntent.ACTIVE_STATUSES,
                 LocalDateTime.now()
         )) {
             throw new MarketplaceCheckoutException(HttpStatus.CONFLICT, "SEAT_HOLD_BOUND_TO_PAYMENT_INTENT");

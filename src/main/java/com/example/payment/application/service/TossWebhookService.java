@@ -84,6 +84,12 @@ public class TossWebhookService {
     private ObjectProvider<SellerPayoutTransferGateway> payoutTransferGatewayProvider;
     private ObjectProvider<SellerOnboardingGateway> onboardingGatewayProvider;
     private PlatformTransactionManager transactionManager;
+    private VirtualAccountDepositService deposits;
+
+    @Autowired(required = false)
+    public void setDeposits(VirtualAccountDepositService deposits) {
+        this.deposits = deposits;
+    }
 
     @Autowired(required = false)
     public void setSettlementWebhookDependencies(
@@ -194,17 +200,7 @@ public class TossWebhookService {
                         || (hasText(event.getOrderId()) && !event.getOrderId().equals(observed.getOrderId()))) {
                     throw new IllegalStateException("Provider webhook reference mismatch");
                 }
-                if (observed.observation() == PaymentGatewayResult.Observation.WAITING_FOR_DEPOSIT) {
-                    tossPaymentIntentService.recordWaitingForDepositFromProvider(observed);
-                } else if (observed.observation() == PaymentGatewayResult.Observation.REFUNDED
-                        || observed.observation() == PaymentGatewayResult.Observation.PARTIALLY_REFUNDED) {
-                    PaymentRecord payment = paymentRecordRepository.findByTransactionId(observed.getTransactionId())
-                            .orElseThrow(() -> new IllegalStateException("Local payment recovery required"));
-                    refunds.observe(payment.getPaymentId(), observed, null, false);
-                    refundRecovery.recoverPayment(payment.getPaymentId());
-                } else {
-                    tossPaymentIntentService.recoverIntentByProviderReference(observed.getTransactionId(), observed.getOrderId());
-                }
+                applyPaymentObservation(observed);
             } else if ("payout.changed".equalsIgnoreCase(event.getEventType())) {
                 processPayoutChangedEvent(event);
             } else if ("seller.changed".equalsIgnoreCase(event.getEventType())) {
@@ -216,6 +212,34 @@ public class TossWebhookService {
             webhookEventRepository.finish(event.getEventId(), token, "FAILED", "Provider recovery requires verification", LocalDateTime.now());
             increment("everysale.toss.webhook.failed", event.getEventType());
             log.warn("Webhook recovery deferred: eventId={}", event.getEventId());
+        }
+    }
+
+    private void applyPaymentObservation(PaymentGatewayResult observed) {
+        // 입금 전에 취소된 가상계좌는 받은 돈이 없으므로 환불 장부가 아니라 결제 거절로 처리한다.
+        boolean refunded = (observed.observation() == PaymentGatewayResult.Observation.REFUNDED && !observed.cancelledBeforeDeposit())
+                || observed.observation() == PaymentGatewayResult.Observation.PARTIALLY_REFUNDED;
+        if (refunded) {
+            PaymentRecord payment = paymentRecordRepository.findByTransactionId(observed.getTransactionId())
+                    .orElseThrow(() -> new IllegalStateException("Local payment recovery required"));
+            refunds.observe(payment.getPaymentId(), observed, null, false);
+            refundRecovery.recoverPayment(payment.getPaymentId());
+            return;
+        }
+        if (deposits != null && deposits.apply(observed)) {
+            return;
+        }
+        CompleteReservationResponse recovered = tossPaymentIntentService.recoverIntentByProviderReference(
+                observed.getTransactionId(), observed.getOrderId());
+        if (recovered == null || !observed.usesVirtualAccount()
+                || observed.observation() == PaymentGatewayResult.Observation.WAITING_FOR_DEPOSIT) {
+            return;
+        }
+        boolean deposited = observed.observation() == PaymentGatewayResult.Observation.APPROVED;
+        if (!recovered.isTerminal() || (deposited && !"SUCCESS".equals(recovered.getStatus())
+                && (deposits == null || !deposits.apply(observed)))) {
+            // 입금이나 취소가 주문에 반영될 때까지 이벤트를 다시 처리한다.
+            throw new IllegalStateException("Deposit is not reflected in the order yet");
         }
     }
 
@@ -381,13 +405,16 @@ public class TossWebhookService {
         }
         String transactionKey = firstText(data, "lastTransactionKey", "transactionKey", "cancelId");
         if (hasText(paymentKey) || hasText(orderId)) {
-            return String.join(":",
+            String key = String.join(":",
                     eventType,
                     defaultText(paymentKey, "-"),
                     defaultText(orderId, "-"),
                     defaultText(paymentStatus, "-"),
                     defaultText(transactionKey, "-")
             );
+            // 가상계좌는 입금 완료와 입금 대기를 오갈 수 있다. 발생 시각이 없으면 두 번째 입금 이벤트를 중복으로 버린다.
+            String createdAt = firstText(root, "createdAt");
+            return "DEPOSIT_CALLBACK".equals(eventType) && hasText(createdAt) ? key + ":" + createdAt : key;
         }
         return eventType + ":" + sha256(rawPayload);
     }

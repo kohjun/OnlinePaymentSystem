@@ -69,6 +69,7 @@ public class DistributionReadinessService {
                 "Seller payout reconciliation is disabled; unknown bank transfers can remain unresolved."
         ));
         checks.add(tossWebhookCheck(productionMode));
+        checks.add(virtualAccountCheck(productionMode));
         checks.add(operationalWorkerCheck(
                 productionMode,
                 "temporal-worker-enabled",
@@ -465,6 +466,31 @@ public class DistributionReadinessService {
                 pass
                         ? "Toss webhook endpoint is enabled with a high-entropy path token."
                         : "Toss webhook endpoint is not ready. Enable it and set TOSS_WEBHOOK_PATH_TOKEN to at least 32 characters."
+        );
+    }
+
+    /** 가상계좌는 며칠에 걸쳐 입금되므로, 아래 중 하나라도 꺼져 있으면 받은 돈이나 재고가 묶인 채 남는다. */
+    private ReadinessCheck virtualAccountCheck(boolean productionMode) {
+        boolean enabled = boolProperty("payment.toss.virtual-account-enabled", false);
+        List<String> missing = new ArrayList<>();
+        if (enabled) {
+            if (!boolProperty("app.temporal.enabled", false)) missing.add("Temporal");
+            if (!boolProperty("payment.toss.webhook.enabled", false)) missing.add("Toss webhook");
+            if (!boolProperty("payment.toss.reconciliation.enabled", true)) missing.add("Toss reconciliation");
+            // 이 키가 없으면 구매자 환불 계좌를 저장소에 공개된 개발용 키로 암호화한다.
+            if (!PayoutAccountNumberCipher.isValidKey(property("app.payout.account-encryption-key", ""))) {
+                missing.add("PAYOUT_ACCOUNT_ENCRYPTION_KEY");
+            }
+        }
+        boolean pass = missing.isEmpty();
+        return new ReadinessCheck(
+                "toss-virtual-account",
+                "Toss virtual account payments",
+                pass ? "PASS" : (productionMode ? "FAIL" : "WARN"),
+                productionMode && !pass,
+                !enabled ? "Virtual account payments are disabled."
+                        : pass ? "Virtual account payments are enabled with every required worker and key."
+                        : "Virtual account payments are enabled without: " + String.join(", ", missing) + "."
         );
     }
 
