@@ -5,7 +5,7 @@
 ## 사전 조건
 
 1. `docker compose up -d`로 Postgres, Redis, Kafka, Temporal을 실행합니다.
-2. 애플리케이션을 `bootRun`으로 실행합니다.
+2. 애플리케이션을 `scripts\run-local.ps1`로 실행합니다. 스모크는 요청 헤더로 판매자, 구매자, 운영자를 바꿔 가며 부르므로 이 스크립트가 켜는 모의 로그인이 필요하고, 서버와 같은 컴퓨터에서 실행해야 합니다.
 3. `GET /api/system/health`가 응답하는지 확인합니다.
 4. Toss 테스트 결제까지 확인하려면 현재 `.env`의 `test_` client/secret key가 애플리케이션에 주입되어 있어야 합니다.
 

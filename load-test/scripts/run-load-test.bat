@@ -28,7 +28,7 @@ curl -s -f http://localhost:8080/api/system/health >nul 2>&1
 if %errorlevel% neq 0 (
     echo [ERROR] Application is not running!
     echo Please start your application first:
-    echo   gradlew.bat bootRun --args="--spring.profiles.active=dev"
+    echo   powershell -ExecutionPolicy Bypass -File scripts\run-local.ps1
     pause
     exit /b 1
 )
