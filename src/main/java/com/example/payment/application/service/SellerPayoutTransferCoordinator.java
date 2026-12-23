@@ -106,6 +106,18 @@ public class SellerPayoutTransferCoordinator {
         return requireAccepted(writer.observe(transfer.getTransferId(), result));
     }
 
+    /** 결과가 확정되지 않은 송금을 제공자에게 조회만 한다. 어떤 답을 받아도 새로 보내지 않는다. */
+    public SellerPayoutTransfer recheck(String transferId) {
+        SellerPayoutTransfer transfer = transferRepository.findById(transferId)
+                .orElseThrow(() -> new IllegalArgumentException("Payout transfer not found: " + transferId));
+        if (transfer.getStatus() == PayoutTransferStatus.SUCCEEDED || transfer.getStatus() == PayoutTransferStatus.FAILED) {
+            return transfer;
+        }
+        SellerPayoutTransferGateway gateway = requireGateway();
+        requireSameProvider(transfer, gateway.providerName());
+        return writer.observe(transferId, lookup(gateway, transfer));
+    }
+
     public int reconcileStaleTransfers(Duration staleAfter, int batchSize) {
         if (staleAfter == null || staleAfter.isNegative() || staleAfter.isZero()) {
             throw new IllegalArgumentException("staleAfter must be positive.");

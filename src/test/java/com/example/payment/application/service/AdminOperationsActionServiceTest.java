@@ -176,6 +176,27 @@ class AdminOperationsActionServiceTest {
     }
 
     @Test
+    void unconfirmedPayoutTransferCanOnlyBeRechecked() {
+        when(sellerPayoutService.recheckTransfer("PTR-1")).thenReturn(
+                com.example.payment.domain.model.marketplace.SellerPayoutTransfer.builder()
+                        .transferId("PTR-1").payoutId("PAYOUT-1")
+                        .status(com.example.payment.domain.model.marketplace.PayoutTransferStatus.UNKNOWN).build());
+        AdminOperationActionRequest request = new AdminOperationActionRequest();
+        request.setNote("다시 보내 주세요.");
+
+        AdminOperationActionResponse response = service.execute(
+                "payoutUnconfirmed", "PTR-1", "recheck", request, principal());
+
+        assertEquals("SUCCESS", response.getStatus());
+        for (String action : java.util.List.of("resendPayout", "releasePayout")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.execute("payoutUnconfirmed", "PTR-1", action, request, principal()));
+        }
+        verify(sellerPayoutService).recheckTransfer("PTR-1");
+        org.mockito.Mockito.verifyNoMoreInteractions(sellerPayoutService);
+    }
+
+    @Test
     void recordsAuditFailureForUnsupportedAction() {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.execute(
                 "listingReviews",

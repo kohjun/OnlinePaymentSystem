@@ -9,6 +9,7 @@ import com.example.payment.domain.model.marketplace.MarketplaceOrder;
 import com.example.payment.domain.model.marketplace.MarketplaceOrderStatus;
 import com.example.payment.domain.model.marketplace.MarketplaceReport;
 import com.example.payment.domain.model.marketplace.ReportReason;
+import com.example.payment.domain.model.marketplace.PayoutTransferStatus;
 import com.example.payment.domain.model.marketplace.ReportStatus;
 import com.example.payment.domain.model.marketplace.ReportTargetType;
 import com.example.payment.domain.model.marketplace.SaleType;
@@ -168,6 +169,22 @@ class AdminOperationsQueueServiceTest {
                         .attemptCount(1)
                         .build()));
 
+        when(payoutTransferRepository.countByStatus(PayoutTransferStatus.UNKNOWN)).thenReturn(1L);
+        when(payoutTransferRepository.countByStatus(PayoutTransferStatus.PROCESSING)).thenReturn(4L);
+        when(payoutTransferRepository.findByStatusOrderByCreatedAtAsc(eq(PayoutTransferStatus.UNKNOWN), any(Pageable.class)))
+                .thenReturn(List.of(transfer("UNKNOWN-1", PayoutTransferStatus.UNKNOWN, now.minusMinutes(5))));
+        when(payoutTransferRepository.findByStatusOrderByCreatedAtAsc(eq(PayoutTransferStatus.PROCESSING), any(Pageable.class)))
+                .thenReturn(List.of(
+                        transfer("SENT-1", PayoutTransferStatus.PROCESSING, now.minusDays(1)),
+                        transfer("SENT-2", PayoutTransferStatus.PROCESSING, now.minusHours(9)),
+                        transfer("SENT-3", PayoutTransferStatus.PROCESSING, now.minusHours(8))));
+        when(payoutRepository.findAllById(List.of("PAYOUT-UNKNOWN-1", "PAYOUT-SENT-1", "PAYOUT-SENT-2")))
+                .thenReturn(List.of(SellerPayout.builder()
+                        .payoutId("PAYOUT-UNKNOWN-1")
+                        .sellerId("SELLER-1")
+                        .status(SellerPayoutStatus.CANCELLED)
+                        .build()));
+
         when(payoutRepository.countReleasable()).thenReturn(2L);
         when(payoutRepository.findReleasable(any(Pageable.class)))
                 .thenReturn(List.of(SellerPayout.builder()
@@ -199,8 +216,8 @@ class AdminOperationsQueueServiceTest {
         AdminOperationsQueueResponse response = service.getQueues(3);
 
         assertNotNull(response.getGeneratedAt());
-        assertEquals(13L, response.getTotalOpen());
-        assertEquals(12, response.getQueues().size());
+        assertEquals(18L, response.getTotalOpen());
+        assertEquals(13, response.getQueues().size());
         assertEquals(0L, queue(response, "paymentRecovery").getCount());
         assertEquals(2L, queue(response, "listingReviews").getCount());
         assertEquals("검수 대기 상품", queue(response, "listingReviews").getItems().get(0).getTitle());
@@ -209,6 +226,18 @@ class AdminOperationsQueueServiceTest {
         assertEquals("PAY-1", queue(response, "paymentRefundFailures").getItems().get(0).getId());
         assertEquals("PAYOUT-READY-1", queue(response, "payoutRelease").getItems().get(0).getId());
         assertEquals("releasePayout", queue(response, "payoutRelease").getItems().get(0).getActions().get(0).getAction());
+        var unconfirmed = queue(response, "payoutUnconfirmed");
+        assertEquals(5L, unconfirmed.getCount());
+        assertEquals(List.of("PTR-UNKNOWN-1", "PTR-SENT-1", "PTR-SENT-2"), unconfirmed.getItems().stream()
+                .map(AdminOperationsQueueResponse.QueueItem::getId).toList());
+        var unknown = unconfirmed.getItems().get(0);
+        assertEquals("UNKNOWN", unknown.getStatus());
+        assertEquals("SELLER-1", unknown.getOwnerId());
+        assertEquals(SellerPayoutStatus.CANCELLED, unknown.getMetadata().get("payoutStatus"));
+        assertEquals("PAYOUT_LOOKUP_HTTP_503", unknown.getMetadata().get("failureReason"));
+        assertEquals("seller-payout:PAYOUT-UNKNOWN-1", unknown.getMetadata().get("transferReference"));
+        assertTrue(unconfirmed.getItems().stream().allMatch(item -> item.getActions().stream()
+                .map(AdminOperationsQueueResponse.QueueAction::getAction).toList().equals(List.of("recheck"))));
         var rejected = queue(response, "payoutRejected").getItems().get(0);
         assertEquals("PAYOUT-REJECTED-1", rejected.getId());
         assertEquals("EXCEEDED_PAYOUT_BALANCE_AMOUNT: 잔액 부족", rejected.getMetadata().get("failureReason"));
@@ -219,6 +248,19 @@ class AdminOperationsQueueServiceTest {
                 .getItems().get(0).getActions().stream()
                 .map(AdminOperationsQueueResponse.QueueAction::getAction)
                 .toList());
+    }
+
+    private SellerPayoutTransfer transfer(String id, PayoutTransferStatus status, LocalDateTime createdAt) {
+        return SellerPayoutTransfer.builder()
+                .transferId("PTR-" + id)
+                .payoutId("PAYOUT-" + id)
+                .idempotencyKey("seller-payout:PAYOUT-" + id)
+                .amount(new BigDecimal("45000"))
+                .status(status)
+                .failureReason(status == PayoutTransferStatus.UNKNOWN ? "PAYOUT_LOOKUP_HTTP_503" : null)
+                .attemptCount(1)
+                .createdAt(createdAt)
+                .build();
     }
 
     private MarketplaceOrder order(String id, MarketplaceOrderStatus status, LocalDateTime createdAt) {

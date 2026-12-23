@@ -6,6 +6,7 @@ import com.example.payment.domain.model.marketplace.MarketplaceListing;
 import com.example.payment.domain.model.marketplace.MarketplaceOrder;
 import com.example.payment.domain.model.marketplace.MarketplaceOrderStatus;
 import com.example.payment.domain.model.marketplace.MarketplaceReport;
+import com.example.payment.domain.model.marketplace.PayoutTransferStatus;
 import com.example.payment.domain.model.marketplace.ReportStatus;
 import com.example.payment.domain.model.marketplace.SellerPayout;
 import com.example.payment.domain.model.marketplace.SellerPayoutAccount;
@@ -68,6 +69,7 @@ public class AdminOperationsQueueService {
                 marketplaceRefundFailures(pageable),
                 partialRefundReviews(pageable),
                 payoutRelease(pageable),
+                payoutUnconfirmed(pageable),
                 payoutRejected(pageable),
                 payoutRecovery(pageable)
         );
@@ -188,6 +190,27 @@ public class AdminOperationsQueueService {
                 .map(this::payoutReleaseItem)
                 .toList();
         return queue("payoutRelease", "정산 지급 대기", count, items);
+    }
+
+    /**
+     * 요청은 했지만 돈이 나갔는지 아직 모르는 송금. 다시 보내면 두 번 나갈 수 있어 조회만 할 수 있게 한다.
+     * 정산이 취소된 뒤에도 송금 결과는 확인해야 하므로 정산 상태로 거르지 않는다.
+     */
+    private AdminOperationsQueueResponse.QueueSummary payoutUnconfirmed(Pageable pageable) {
+        var statuses = List.of(PayoutTransferStatus.UNKNOWN, PayoutTransferStatus.CREATED, PayoutTransferStatus.PROCESSING);
+        long count = statuses.stream().mapToLong(payoutTransferRepository::countByStatus).sum();
+        List<SellerPayoutTransfer> transfers = statuses.stream()
+                .flatMap(status -> payoutTransferRepository.findByStatusOrderByCreatedAtAsc(status, pageable).stream())
+                .limit(pageable.getPageSize())
+                .toList();
+        Map<String, SellerPayout> payouts = transfers.isEmpty() ? Map.of() : payoutRepository
+                .findAllById(transfers.stream().map(SellerPayoutTransfer::getPayoutId).distinct().toList())
+                .stream()
+                .collect(Collectors.toMap(SellerPayout::getPayoutId, Function.identity()));
+        List<AdminOperationsQueueResponse.QueueItem> items = transfers.stream()
+                .map(transfer -> payoutUnconfirmedItem(transfer, payouts.get(transfer.getPayoutId())))
+                .toList();
+        return queue("payoutUnconfirmed", "송금 결과 확인 중", count, items);
     }
 
     private AdminOperationsQueueResponse.QueueSummary payoutRejected(Pageable pageable) {
@@ -363,6 +386,30 @@ public class AdminOperationsQueueService {
                         "scheduleType", payout.getScheduleType() != null ? payout.getScheduleType().name() : "SCHEDULED"
                 ))
                 .actions(actions(action("releasePayout", "정산 지급", "success", true)))
+                .build();
+    }
+
+    private AdminOperationsQueueResponse.QueueItem payoutUnconfirmedItem(SellerPayoutTransfer transfer, SellerPayout payout) {
+        boolean unknown = transfer.getStatus() == PayoutTransferStatus.UNKNOWN;
+        return AdminOperationsQueueResponse.QueueItem.builder()
+                .id(transfer.getTransferId())
+                .type("SELLER_PAYOUT_UNCONFIRMED")
+                .status(transfer.getStatus().name())
+                .title((unknown ? "송금 결과 불명 · " : "송금 처리 중 · ") + transfer.getPayoutId())
+                .ownerId(payout != null ? payout.getSellerId() : null)
+                .amount(transfer.getAmount())
+                .createdAt(transfer.getCreatedAt())
+                .metadata(metadata(
+                        "payoutId", transfer.getPayoutId(),
+                        "payoutStatus", payout != null ? payout.getStatus() : null,
+                        "netAmount", transfer.getAmount(),
+                        "payoutDate", transfer.getPayoutDate(),
+                        "failureReason", transfer.getFailureReason(),
+                        "transferAttempt", transfer.getAttemptCount(),
+                        "transferReference", transfer.getIdempotencyKey(),
+                        "lastCheckedAt", transfer.getLastCheckedAt()
+                ))
+                .actions(actions(action("recheck", "상태 재확인", "neutral", false)))
                 .build();
     }
 

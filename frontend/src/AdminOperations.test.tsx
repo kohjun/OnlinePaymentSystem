@@ -16,6 +16,37 @@ vi.mock('./api', () => ({
 }));
 
 describe('AdminOperations', () => {
+  it('shows a payout with an unknown result and offers only a status recheck', async () => {
+    vi.mocked(api.adminOperationQueues).mockResolvedValue({
+      generatedAt: '2026-12-23T10:00:00Z', totalOpen: 1,
+      queues: [{ queue: 'payoutUnconfirmed', label: '송금 결과 확인 중', count: 1, items: [{
+        id: 'PTR-1', type: 'SELLER_PAYOUT_UNCONFIRMED', status: 'UNKNOWN', title: '송금 결과 불명 · PAYOUT-1',
+        ownerId: 'SELLER-1', amount: 85480,
+        metadata: { failureReason: 'PAYOUT_LOOKUP_HTTP_503', lastCheckedAt: '2026-12-23T09:59:00Z' },
+        actions: [{ action: 'recheck', label: '상태 재확인', tone: 'neutral', noteRequired: false }]
+      }] }]
+    });
+    vi.mocked(api.adminOperationAudit).mockResolvedValue({ generatedAt: '2026-12-23T10:00:00Z', events: [] });
+    vi.mocked(api.systemHealth).mockResolvedValue({ status: 'UP', timestamp: Date.now() });
+    vi.mocked(api.distributionReadiness).mockResolvedValue({
+      status: 'READY', releasable: true, mode: 'DEMO', brandName: 'EverySale', releaseChannel: 'local',
+      checks: [], blockingIssues: [], warnings: [], timestamp: Date.now()
+    });
+    vi.mocked(api.inspectInventoryReconciliation).mockResolvedValue({
+      status: 'CONSISTENT', mismatchCount: 0, mismatches: [], message: '일치'
+    });
+    vi.mocked(api.executeAdminOperation).mockResolvedValue({ status: 'SUCCESS' });
+
+    render(<AdminOperations close={vi.fn()} notify={vi.fn()} />);
+
+    expect(await screen.findByText('PAYOUT_LOOKUP_HTTP_503')).toBeInTheDocument();
+    expect(screen.getByText('마지막 조회').nextSibling)
+      .toHaveTextContent(new Date('2026-12-23T09:59:00Z').toLocaleString('ko-KR'));
+    fireEvent.click(screen.getByRole('button', { name: '상태 재확인' }));
+    fireEvent.click(screen.getByRole('button', { name: '상태 재확인 확정' }));
+    await waitFor(() => expect(api.executeAdminOperation).toHaveBeenCalledWith('payoutUnconfirmed', 'PTR-1', 'recheck', ''));
+  });
+
   it('executes a server-declared queue action through a confirmation dialog', async () => {
     vi.mocked(api.adminOperationQueues).mockResolvedValue({
       generatedAt: '2026-07-18T10:00:00', totalOpen: 1,

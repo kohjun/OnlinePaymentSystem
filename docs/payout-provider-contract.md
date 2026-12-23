@@ -37,6 +37,7 @@
 
 - 송금이 만들어지지 않았다고 보는 응답은 `INVALID_PAYOUT_DATE`, `EXCEEDED_PAYOUT_DATE`, `INVALID_SELLER_INFO`, `FORBIDDEN_SELLER_PAYOUT`, `EXCEEDED_PAYOUT_BALANCE_AMOUNT` 뿐이다. `DUPLICATE_PAYOUT_REQUEST` 를 포함한 나머지 오류와 응답 없음은 `UNKNOWN` 으로 두고 조회로만 확정한다.
 - `FAILED`, `CANCELED`, `DELETED`, `REJECTED` 영수증은 거절로 확정한다.
+- 결과가 확정되지 않은 송금은 정산 상태와 관계없이 `송금 결과 확인 중` 대기열에 보이고 `정산 지급 대기` 에서는 빠진다. `UNKNOWN` 이 먼저 나오며, 운영자는 `상태 재확인` 으로 조회만 할 수 있다. 건수와 가장 오래된 대기 시간은 `everysale.payout.transfer.unknown`, `everysale.payout.transfer.unknown.oldest.seconds` 로, 거절되어 멈춘 건수는 `everysale.payout.transfer.rejected` 로 본다.
 - 거절된 송금은 자동으로 다시 보내지 않는다. 운영자가 `송금 거절 · 재송금 필요` 대기열에서 사유를 적어 다시 보낸다. 보내기 직전에 이전 송금이 나가지 않았는지 토스에 다시 조회하고, 확인되지 않으면 `PAYOUT_RESEND_NOT_CONFIRMED` 로 멈춘다.
 - 토스는 `refPayoutId` 를 다시 받지 않으므로 재송금은 `seller-payout:{payoutId}:r{회차}` 라는 새 키와 새 송금 행을 쓴다. 이전 행은 처리자·사유와 함께 남는다. 이전 송금이 뒤늦게 성공으로 확인되면 정산을 `RECOVERY_REQUIRED` 로 바꾼다.
 

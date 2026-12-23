@@ -238,6 +238,11 @@ public class SellerPayoutService {
         return toResponse(sellerPayoutRepository.findById(payoutId).orElseThrow());
     }
 
+    /** 결과를 기다리는 송금의 상태를 제공자에게 다시 묻는다. 송금을 새로 만들지 않는다. */
+    public SellerPayoutTransfer recheckTransfer(String transferId) {
+        return payoutTransferCoordinator.recheck(transferId);
+    }
+
     @Transactional
     public SellerPayoutResponse markReadyForRelease(String sourceType, String sourceId) {
         SellerPayout payout = sellerPayoutRepository.findBySourceForUpdate(sourceType, sourceId)

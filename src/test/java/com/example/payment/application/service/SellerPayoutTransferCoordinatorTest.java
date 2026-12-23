@@ -282,6 +282,29 @@ class SellerPayoutTransferCoordinatorTest {
     }
 
     @Test
+    @DisplayName("결과를 모르는 송금은 상태 재확인으로 조회만 하고 다시 보내지 않는다")
+    void recheckLooksUpAnUnknownTransferWithoutSending() {
+        SellerPayoutTransfer unknown = transfer(PayoutTransferStatus.UNKNOWN);
+        when(gatewayProvider.getIfAvailable()).thenReturn(gateway);
+        when(transferRepository.findById("PTR-1")).thenReturn(Optional.of(unknown));
+        when(gateway.getStatus(null, "seller-payout:PAYOUT-1", PAYOUT_DATE))
+                .thenReturn(SellerPayoutTransferGateway.TransferResult.absent("PAYOUT_NOT_FOUND_YET"))
+                .thenThrow(new IllegalStateException("timeout"))
+                .thenReturn(receipt(PayoutTransferStatus.SUCCEEDED, "BANK-TX-1"));
+
+        assertEquals(PayoutTransferStatus.UNKNOWN, coordinator.recheck("PTR-1").getStatus());
+        assertEquals("PAYOUT_NOT_FOUND_YET", unknown.getFailureReason());
+        assertEquals(PayoutTransferStatus.UNKNOWN, coordinator.recheck("PTR-1").getStatus());
+        assertEquals(PayoutTransferStatus.SUCCEEDED, coordinator.recheck("PTR-1").getStatus());
+        assertEquals(SellerPayoutStatus.RELEASED, lockedPayout.getStatus());
+
+        // 결과가 확정된 뒤에는 조회도 하지 않는다.
+        coordinator.recheck("PTR-1");
+        verify(gateway, org.mockito.Mockito.times(3)).getStatus(any(), any(), any());
+        verify(gateway, never()).transfer(any());
+    }
+
+    @Test
     @DisplayName("거절된 송금은 자동 정산이 다시 불러도 보내지 않는다")
     void rejectedTransferIsNotSentAgainByAReplay() {
         rejectedTransfer();
