@@ -9,8 +9,8 @@ import java.util.List;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 record BookingPageResponse(List<BookingResponse> items, String nextCursor) {
 
-    static BookingPageResponse of(BookingPage page) {
-        return new BookingPageResponse(page.items().stream().map(BookingResponse::of).toList(),
+    static BookingPageResponse of(BookingPage page, boolean showContact) {
+        return new BookingPageResponse(page.items().stream().map(item -> BookingResponse.of(item, showContact)).toList(),
                 page.next() != null ? page.next().encode() : null);
     }
 }

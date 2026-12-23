@@ -14,6 +14,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -38,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 abstract class ApiV1IntegrationTestSupport extends TestcontainersIntegrationSupport {
 
     protected static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+    protected static final String SLOT = "slot-1";
 
     @Autowired protected TestRestTemplate rest;
     @Autowired protected ApiKeyService apiKeys;
@@ -148,6 +150,71 @@ abstract class ApiV1IntegrationTestSupport extends TestcontainersIntegrationSupp
 
     protected ResponseEntity<Map> putSlot(String key, String slotId, Map<String, Object> slot) {
         return call(HttpMethod.PUT, "/slots/" + slotId, key, slot);
+    }
+
+    protected String agentKey() {
+        return key(tenant, ApiKeyKind.AGENT, Set.of(ApiScope.BOOKINGS_READ, ApiScope.BOOKINGS_WRITE));
+    }
+
+    protected Map<String, Object> booking(String customerReference, int quantity) {
+        return Map.of("slotId", SLOT, "quantity", quantity, "customer", Map.of("reference", customerReference));
+    }
+
+    protected String newKey() {
+        return UUID.randomUUID().toString();
+    }
+
+    protected ResponseEntity<Map> book(String key, Map<String, Object> body) {
+        return book(key, newKey(), body);
+    }
+
+    protected ResponseEntity<Map> book(String key, String idempotencyKey, Map<String, Object> body) {
+        HttpHeaders headers = headers(key);
+        headers.set("Idempotency-Key", idempotencyKey);
+        return rest.exchange("/api/v1/bookings", HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
+    }
+
+    protected ResponseEntity<Map> checkout(String key, String bookingId) {
+        return call(HttpMethod.POST, "/bookings/" + bookingId + "/checkout", key, null);
+    }
+
+    protected ResponseEntity<Map> release(String key, String bookingId) {
+        return call(HttpMethod.POST, "/bookings/" + bookingId + "/release", key, null);
+    }
+
+    /** @return 새로 만든 예약의 번호 */
+    protected String id(ResponseEntity<Map> response) {
+        assertEquals(201, response.getStatusCode().value(), () -> String.valueOf(response.getBody()));
+        return (String) response.getBody().get("bookingId");
+    }
+
+    /** @return 결제 페이지 주소의 경로. 예: /pay/Zk3v... */
+    protected String page(ResponseEntity<Map> checkout) {
+        assertEquals(200, checkout.getStatusCode().value(), () -> String.valueOf(checkout.getBody()));
+        return java.net.URI.create((String) ((Map<?, ?>) checkout.getBody().get("checkout")).get("url")).getPath();
+    }
+
+    /** 결제 페이지처럼 로그인 정보 없이 부른다. */
+    protected ResponseEntity<Map> onPage(HttpMethod method, String path, Object body) {
+        return rest.exchange(path, method, json(null, body), Map.class);
+    }
+
+    protected ResponseEntity<Map> enterContact(String page) {
+        return onPage(HttpMethod.POST, page + "/contact", Map.of("name", "김고객", "phone", "010-1234-5678"));
+    }
+
+    protected Instant time(Map<String, Object> booking, String field) {
+        return OffsetDateTime.parse((String) booking.get(field)).toInstant();
+    }
+
+    /** 한 시간 전에 만들어 1분 전에 기한이 지난 예약으로 바꾼다. */
+    protected Instant lapse(String bookingId) {
+        jdbc.update("""
+                update bookings set created_at = now() - interval '1 hour', updated_at = now() - interval '1 hour',
+                    expires_at = date_trunc('second', now()) - interval '1 minute' where booking_id = ?
+                """, bookingId);
+        return jdbc.queryForObject("select expires_at from bookings where booking_id = ?", OffsetDateTime.class, bookingId)
+                .toInstant();
     }
 
     protected ResponseEntity<Map> get(String path, String key) {

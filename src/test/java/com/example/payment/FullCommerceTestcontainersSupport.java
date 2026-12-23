@@ -120,6 +120,9 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
     /** 승인 요청이 도착한 순간 서버가 무엇을 커밋해 두었는지 확인할 때 쓴다. 인자는 주문 ID다. */
     static final java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<String>> ON_CONFIRM =
             new java.util.concurrent.atomic.AtomicReference<>();
+    /** 다음 승인 요청 한 번을 이 오류 코드로 거절한다. 돈은 빠져나가지 않는다. */
+    static final java.util.concurrent.atomic.AtomicReference<String> REJECT_NEXT_CONFIRM =
+            new java.util.concurrent.atomic.AtomicReference<>();
     static final java.util.concurrent.atomic.AtomicReference<String> REJECTED_REFUND_ACCOUNT =
             new java.util.concurrent.atomic.AtomicReference<>();
     /** 받은 취소 요청 본문. 멱등키는 idempotencyKey로 함께 담는다. */
@@ -157,6 +160,7 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
     static void resetTossStub() {
         VIRTUAL_ACCOUNT_DUE.set(null);
         ON_CONFIRM.set(null);
+        REJECT_NEXT_CONFIRM.set(null);
         REJECTED_REFUND_ACCOUNT.set(null);
         CANCEL_REQUESTS.clear();
         var payoutBarrier = PAYOUT_RESPONSE_BARRIER.getAndSet(null);
@@ -228,6 +232,10 @@ abstract class FullCommerceTestcontainersSupport extends TestcontainersIntegrati
                 String paymentKey = String.valueOf(request.get("paymentKey"));
                 var onConfirm = ON_CONFIRM.get();
                 if (onConfirm != null) onConfirm.accept(String.valueOf(request.get("orderId")));
+                String rejection = REJECT_NEXT_CONFIRM.getAndSet(null);
+                if (rejection != null) {
+                    sendJson(exchange, 400, Map.of("code", rejection, "message", "카드 승인이 거절됐습니다.")); return;
+                }
                 OffsetDateTime depositDue = VIRTUAL_ACCOUNT_DUE.get();
                 Map<String, Object> payment = TOSS_PAYMENTS.computeIfAbsent(paymentKey, key -> {
                     Map<String, Object> created = new LinkedHashMap<>();

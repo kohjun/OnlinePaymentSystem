@@ -1,5 +1,6 @@
 package com.example.payment.application.service;
 
+import com.example.payment.application.service.booking.BookingPaymentWriter;
 import com.example.payment.domain.entity.TossPaymentIntent;
 import com.example.payment.domain.model.inventory.Inventory;
 import com.example.payment.domain.model.marketplace.AuctionSettlement;
@@ -94,7 +95,8 @@ class TossPaymentIntentServiceTest {
         // 결과 기록은 실제 코드로 검증한다. 잠금 조회만 테스트가 준비한 의도로 이어 준다.
         when(repository.findByIdForUpdate(any())).thenAnswer(call -> repository.findById(call.getArgument(0)));
         TossIntentStateWriter recorder = new TossIntentStateWriter(repository,
-                mock(com.example.payment.domain.repository.InventoryReservationRecordRepository.class), new ObjectMapper());
+                mock(com.example.payment.domain.repository.InventoryReservationRecordRepository.class), new ObjectMapper(),
+                mock(BookingPaymentWriter.class));
         org.mockito.Mockito.doAnswer(call -> {
             recorder.recordResponse(call.getArgument(0), call.getArgument(1));
             return null;
@@ -431,6 +433,23 @@ class TossPaymentIntentServiceTest {
         assertEquals("WF-1", intent.getWorkflowId());
         assertEquals("PENDING", intent.getStatus());
         assertNull(intent.getResponseBody());
+    }
+
+    @Test
+    void oneFailingRecoveryDoesNotStopTheOthers() {
+        TossPaymentIntent broken = baseIntent();
+        broken.setWorkflowId("WF-BROKEN");
+        TossPaymentIntent healthy = baseIntent();
+        healthy.setWorkflowId("WF-1");
+        java.time.LocalDateTime cutoff = java.time.LocalDateTime.now();
+        when(repository.findById("TOSS-INTENT-1")).thenReturn(Optional.of(healthy));
+        when(repository.findRecoverableIntents(any(), eq(cutoff))).thenReturn(java.util.List.of(broken, healthy));
+        when(completeReservationGateway.getWorkflowStatus("WF-BROKEN")).thenThrow(new IllegalStateException("broken"));
+        when(completeReservationGateway.getWorkflowStatus("WF-1")).thenReturn(CompleteReservationResponse.builder()
+                .workflowId("WF-1").status("SUCCESS").message("completed").build());
+
+        assertEquals(1, service.reconcileRecoverableIntents(cutoff));
+        assertNotNull(healthy.getResponseBody());
     }
 
     @Test

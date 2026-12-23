@@ -1,5 +1,6 @@
 package com.example.payment.application.service;
 
+import com.example.payment.application.service.booking.BookingPaymentWriter;
 import com.example.payment.domain.entity.InventoryReservationRecord;
 import com.example.payment.domain.entity.TossPaymentIntent;
 import com.example.payment.domain.model.inventory.Inventory;
@@ -83,7 +84,8 @@ class WinnerHoldTimeZoneRegressionTest {
 
     @Test
     void winnerCheckoutAuthenticatesAgainstUtcHoldExpiry() {
-        TossIntentStateWriter writer = new TossIntentStateWriter(intents, reservations, new ObjectMapper());
+        TossIntentStateWriter writer = new TossIntentStateWriter(intents, reservations, new ObjectMapper(),
+                mock(BookingPaymentWriter.class));
         when(intents.findHoldId("TOSS-INTENT-1")).thenReturn(Optional.of("WINRES-RAFFLE-1"));
         when(reservations.findByIdForUpdate("WINRES-RAFFLE-1")).thenReturn(Optional.of(InventoryReservationRecord.builder()
                 .reservationId("WINRES-RAFFLE-1")

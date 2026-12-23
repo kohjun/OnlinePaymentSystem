@@ -20,10 +20,12 @@ public enum ApiErrorCode {
     IDEMPOTENCY_KEY_CONFLICT(HttpStatus.CONFLICT, false),
     IDEMPOTENCY_IN_PROGRESS(HttpStatus.CONFLICT, true),
     INVALID_BOOKING_STATE(HttpStatus.CONFLICT, false),
+    BOOKING_EXPIRED(HttpStatus.CONFLICT, false),
     SLOT_HAS_BOOKINGS(HttpStatus.CONFLICT, false),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, true),
     RESERVATION_INFRASTRUCTURE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, true),
-    DATABASE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, true);
+    DATABASE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, true),
+    PAYMENT_NOT_CONFIGURED(HttpStatus.SERVICE_UNAVAILABLE, false);
 
     private final HttpStatus status;
     private final boolean retryable;

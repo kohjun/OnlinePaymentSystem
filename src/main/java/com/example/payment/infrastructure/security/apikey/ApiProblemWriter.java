@@ -29,7 +29,7 @@ public class ApiProblemWriter {
         if (code == ApiErrorCode.AUTHENTICATION_REQUIRED) {
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
         }
-        if (code.status().value() == HttpServletResponse.SC_SERVICE_UNAVAILABLE) {
+        if (code.status().value() == HttpServletResponse.SC_SERVICE_UNAVAILABLE && code.retryable()) {
             response.setHeader(HttpHeaders.RETRY_AFTER, RETRY_AFTER_SECONDS);
         }
         response.getOutputStream().write(jsonMapper.writeValueAsBytes(ApiProblems.of(code, detail, properties)));

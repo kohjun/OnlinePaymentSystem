@@ -45,7 +45,8 @@ public class ApiV1SecurityConfig {
                                 "/api/v1/offerings/{offeringId}").access(scope(ApiScope.CATALOG_WRITE))
                         .requestMatchers(HttpMethod.GET, "/api/v1/bookings", "/api/v1/bookings/{bookingId}")
                         .access(scope(ApiScope.BOOKINGS_READ))
-                        .requestMatchers(HttpMethod.POST, "/api/v1/bookings", "/api/v1/bookings/{bookingId}/release")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/bookings", "/api/v1/bookings/{bookingId}/checkout",
+                                "/api/v1/bookings/{bookingId}/release")
                         .access(scope(ApiScope.BOOKINGS_WRITE))
                         // 권한을 정하지 않은 주소는 열리지 않는다. 새 주소는 위에 권한과 함께 추가한다.
                         .anyRequest().denyAll())

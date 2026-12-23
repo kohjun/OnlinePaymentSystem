@@ -31,6 +31,7 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import java.time.Duration;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -51,6 +52,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class TossPaymentIntentService {
@@ -454,9 +456,13 @@ public class TossPaymentIntentService {
         );
         int recovered = 0;
         for (TossPaymentIntent intent : intents) {
-            CompleteReservationResponse response = recoverIntent(intent, false);
-            if (response != null) {
-                recovered++;
+            try {
+                if (recoverIntent(intent, false) != null) {
+                    recovered++;
+                }
+            } catch (RuntimeException failure) {
+                // 하나가 실패해도 나머지 결제는 끝낸다. 실패한 결제는 다음 주기에 다시 시도한다.
+                log.error("Toss payment intent recovery failed: intentId={}", intent.getIntentId(), failure);
             }
         }
         return recovered;

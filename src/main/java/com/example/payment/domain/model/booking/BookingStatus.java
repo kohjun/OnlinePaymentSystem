@@ -9,5 +9,10 @@ public enum BookingStatus {
     PAYMENT_FAILED,
     EXPIRED,
     RELEASED,
-    CANCELLED
+    CANCELLED;
+
+    /** 결제 전이라 기한이 지나면 자리를 반환하는 상태. */
+    public boolean expires() {
+        return this == HELD || this == AWAITING_PAYMENT;
+    }
 }

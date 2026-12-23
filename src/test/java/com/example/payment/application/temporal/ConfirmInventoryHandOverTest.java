@@ -6,6 +6,7 @@ import com.example.payment.application.service.InventorySyncIssueService;
 import com.example.payment.application.service.PaymentObservationWriter;
 import com.example.payment.application.service.RefundCoordinator;
 import com.example.payment.application.service.RefundLedgerWriter;
+import com.example.payment.application.service.booking.BookingPaymentWriter;
 import com.example.payment.domain.entity.InventoryReservationRecord;
 import com.example.payment.domain.entity.InventorySyncIssue;
 import com.example.payment.domain.model.inventory.Inventory;
@@ -70,7 +71,8 @@ class ConfirmInventoryHandOverTest {
                 mock(OrderRecordRepository.class), mock(PaymentRecordRepository.class),
                 mock(PaymentGatewayFactory.class), mock(OutboxEventService.class), issueService,
                 mock(RefundCoordinator.class), mock(PaymentObservationWriter.class),
-                mock(InventoryReleasePolicy.class), mock(RefundLedgerWriter.class), holds);
+                mock(InventoryReleasePolicy.class), mock(RefundLedgerWriter.class), holds,
+                mock(BookingPaymentWriter.class));
     }
 
     @Test
