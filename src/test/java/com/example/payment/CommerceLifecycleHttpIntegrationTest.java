@@ -1346,6 +1346,32 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
                 || fault == CheckoutFault.PAYOUT_RESTART_REFUND;
     }
 
+    /** 결과를 모르는 송금은 지급 대기가 아니라 확인 대기열에 보이고, 재확인은 조회만 한다. */
+    private void assertUnconfirmedPayoutIsVisibleToOperators(int serverPort, HttpHeaders admin, String payoutId) throws Exception {
+        String queues = "/api/admin/operations/queues";
+        String transferId = jdbc.queryForObject(
+                "select transfer_id from seller_payout_transfers where payout_id=?", String.class, payoutId);
+        var listed = applicationMapper.readTree(requestAt(serverPort, "GET", queues + "?limit=25", admin, null).getBody());
+        java.util.function.BiPredicate<String, String> contains = (queue, id) -> java.util.stream.StreamSupport
+                .stream(listed.path("queues").spliterator(), false)
+                .filter(candidate -> queue.equals(candidate.path("queue").asString()))
+                .flatMap(candidate -> java.util.stream.StreamSupport.stream(candidate.path("items").spliterator(), false))
+                .anyMatch(item -> id.equals(item.path("id").asString()));
+        assertTrue(contains.test("payoutUnconfirmed", transferId), listed.toString());
+        assertFalse(contains.test("payoutRelease", payoutId), listed.toString());
+        assertFalse(contains.test("payoutRejected", payoutId), listed.toString());
+
+        int lookups = PAYOUT_LOOKUP_CALLS.get();
+        String actions = queues + "/payoutUnconfirmed/items/" + transferId + "/actions/";
+        var recheck = requestAt(serverPort, "POST", actions + "recheck", admin, Map.of());
+        assertEquals(HttpStatus.OK, recheck.getStatusCode(), recheck.getBody());
+        assertTrue(recheck.getBody().contains("UNKNOWN"), recheck.getBody());
+        assertTrue(PAYOUT_LOOKUP_CALLS.get() > lookups);
+        assertEquals(HttpStatus.BAD_REQUEST, requestAt(serverPort, "POST", actions + "resendPayout", admin,
+                Map.of("note", "Send again")).getStatusCode());
+        assertEquals(1, PAYOUT_SUBMIT_CALLS.get());
+    }
+
     private void recoverCommittedPayout(CheckoutFault fault, HttpHeaders admin, String orderId, String productId,
                                         String payoutId, String releasePath, String refundPath, Map<String, Object> refundBody) throws Exception {
         PAYOUT_LOOKUP_HTTP_STATUS.set(401);
@@ -1398,6 +1424,9 @@ class CommerceLifecycleHttpIntegrationTest extends FullCommerceTestcontainersSup
                     "401 lookup must remain recoverable rather than terminal FAILED");
             assertEquals(refundDuringOutage ? SellerPayoutStatus.CANCELLED : SellerPayoutStatus.READY_FOR_RELEASE,
                     payoutRepository.findById(payoutId).orElseThrow().getStatus());
+            if (fault == CheckoutFault.PAYOUT_RESPONSE_LOSS || refundDuringOutage) {
+                assertUnconfirmedPayoutIsVisibleToOperators(recoveryPort, admin, payoutId);
+            }
             int priorLookups = PAYOUT_LOOKUP_CALLS.get();
             PAYOUT_LOOKUP_HTTP_STATUS.set(503);
             awaitPayoutRecoveryCondition(() -> PAYOUT_LOOKUP_CALLS.get() > priorLookups

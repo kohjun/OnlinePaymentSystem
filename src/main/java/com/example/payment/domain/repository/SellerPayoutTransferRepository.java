@@ -50,6 +50,10 @@ public interface SellerPayoutTransferRepository extends JpaRepository<SellerPayo
             @Param("since") LocalDate since,
             @Param("sinceTime") LocalDateTime sinceTime);
 
+    long countByStatus(PayoutTransferStatus status);
+
+    List<SellerPayoutTransfer> findByStatusOrderByCreatedAtAsc(PayoutTransferStatus status, Pageable pageable);
+
     List<SellerPayoutTransfer> findByStatusInAndUpdatedAtBeforeOrderByUpdatedAtAsc(
             Collection<PayoutTransferStatus> statuses,
             LocalDateTime updatedBefore,

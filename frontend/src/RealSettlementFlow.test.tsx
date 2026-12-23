@@ -208,6 +208,7 @@ describe('Real payment method, virtual account recovery, and structured settleme
     };
     mockApi.sellerPayouts.mockResolvedValue([
       { ...payout, payoutId: 'PO-REJECTED', transferStatus: 'FAILED' },
+      { ...payout, payoutId: 'PO-UNKNOWN', transferStatus: 'UNKNOWN' },
       { ...payout, payoutId: 'PO-NEW' },
     ]);
     mockApi.sellerStatements.mockResolvedValue([]);
@@ -216,6 +217,7 @@ describe('Real payment method, virtual account recovery, and structured settleme
     const { container } = render(<SellerSettlements sellerId="SELLER-1" notify={() => undefined} />);
 
     expect(await screen.findByText(/송금이 거절되어 운영자가 확인하고 있습니다/)).toBeInTheDocument();
+    expect(screen.getByText(/송금 결과를 확인하고 있습니다/)).toBeInTheDocument();
     // 아직 보낸 적 없는 정산 한 건에만 요청 버튼이 남는다.
     expect(screen.getAllByRole('button', { name: '정산 지급 요청' })).toHaveLength(1);
     expect((await axe(container)).violations).toEqual([]);

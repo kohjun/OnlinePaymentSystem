@@ -22,8 +22,8 @@ public class LocalAuthProperties {
     private boolean enabled = true;
 
     /**
-     * HMAC 서명 비밀키. 최소 32바이트여야 한다.
-     * 운영에서는 반드시 환경변수로 주입하고, 기본값에 의존하면 안 된다.
+     * HMAC 서명 비밀키. 정하면 최소 32바이트여야 한다. 비워 두면 실행할 때마다 무작위로 만들어,
+     * 재시작하면 로그인이 풀리고 여러 서버가 토큰을 함께 쓸 수 없다.
      */
     private String jwtSecret = "";
 

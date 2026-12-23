@@ -50,8 +50,14 @@ function startSpringBoot() {
     const javaCmd = getJavaExecutable();
     const args = ['-jar', jarPath];
 
+    // 모의 로그인은 서버 기본값이 꺼져 있다. 이 창은 같은 컴퓨터의 서버에 붙으므로 로컬 실행일 때만 켠다.
+    const env = { ...process.env };
+    if (!env.SPRING_PROFILES_ACTIVE && !env.APP_SECURITY_MOCK_AUTH_ENABLED) {
+        env.APP_SECURITY_MOCK_AUTH_ENABLED = 'true';
+    }
+
     springBootProcess = spawn(javaCmd, args, {
-        env: { ...process.env },
+        env,
         cwd: path.dirname(jarPath)
     });
 

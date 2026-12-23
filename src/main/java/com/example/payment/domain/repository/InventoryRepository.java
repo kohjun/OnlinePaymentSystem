@@ -2,6 +2,7 @@ package com.example.payment.domain.repository;
 
 import com.example.payment.domain.model.inventory.Inventory;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -17,6 +18,14 @@ import java.util.Optional;
  */
 @Repository
 public interface InventoryRepository extends JpaRepository<Inventory, String> {
+
+    interface StockCount {
+        String getProductId();
+
+        Integer getAvailableQuantity();
+
+        Integer getReservedQuantity();
+    }
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT i FROM Inventory i WHERE i.productId = :productId")
@@ -54,6 +63,17 @@ public interface InventoryRepository extends JpaRepository<Inventory, String> {
     int cancelReservationWithVersion(@Param("productId") String productId,
                                      @Param("quantity") int quantity,
                                      @Param("version") Long version);
+
+    /**
+     * 진행 중인 예약이 없어 Redis 수량과 비교할 수 있는 재고를 상품 ID 순으로 나눠 읽는다.
+     * 예약 이력을 읽지 않고 (product_id, status) 색인으로 진행 중인 예약이 있는지만 확인한다.
+     * Inventory를 통째로 읽으면 상품마다 연관된 Product 조회가 따라오므로 수량만 읽는다.
+     */
+    @Query("SELECT i.productId AS productId, i.availableQuantity AS availableQuantity, " +
+            "i.reservedQuantity AS reservedQuantity FROM Inventory i WHERE i.productId > :afterProductId AND NOT EXISTS (" +
+            "SELECT 1 FROM InventoryReservationRecord r WHERE r.productId = i.productId AND r.status = 'RESERVED') " +
+            "ORDER BY i.productId")
+    List<StockCount> findWithoutActiveReservations(@Param("afterProductId") String afterProductId, Pageable pageable);
 
     /**
      * 가용 재고가 있는 상품 조회

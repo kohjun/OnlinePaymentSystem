@@ -12,11 +12,17 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+/**
+ * 로컬 개발용 모의 로그인. 요청 헤더에 적힌 신원과 권한을 그대로 믿으므로 기본으로 꺼 두고,
+ * 켜더라도 서버와 같은 컴퓨터에서 직접 온 요청에만 적용한다.
+ */
 @Component
 public class MockAuthenticationFilter extends OncePerRequestFilter {
 
@@ -40,6 +46,7 @@ public class MockAuthenticationFilter extends OncePerRequestFilter {
         // 먼저 도는 위치라, 여기서 신원을 채워버리면 로그인해서 받은 토큰이
         // 무시되고 모든 요청이 기본 계정으로 처리된다.
         if (enabled
+                && fromThisMachine(request)
                 && SecurityContextHolder.getContext().getAuthentication() == null
                 && !hasBearerToken(request)) {
             String customerId = firstHeader(request, "X-EverySale-Customer-Id", "X-Customer-Id");
@@ -64,6 +71,18 @@ public class MockAuthenticationFilter extends OncePerRequestFilter {
             SecurityContextHolder.getContext().setAuthentication(authentication);
         }
         filterChain.doFilter(request, response);
+    }
+
+    /** 프록시나 터널이 넘긴 요청은 주소가 루프백이어도 바깥에서 온 것이므로 전달 헤더가 있으면 믿지 않는다. */
+    private boolean fromThisMachine(HttpServletRequest request) {
+        if (firstHeader(request, "X-Forwarded-For", "Forwarded", "X-Real-IP") != null || request.getRemoteAddr() == null) {
+            return false;
+        }
+        try {
+            return InetAddress.getByName(request.getRemoteAddr()).isLoopbackAddress();
+        } catch (UnknownHostException e) {
+            return false;
+        }
     }
 
     private boolean hasBearerToken(HttpServletRequest request) {

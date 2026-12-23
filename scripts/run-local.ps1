@@ -108,6 +108,12 @@ if ($Profile) {
 } else {
     Write-Host "Starting EverySale with the default local profile." -ForegroundColor Cyan
 }
+# Mock authentication is off by default because it trusts identity headers.
+# Turn it on only for a local run, never when any Spring profile is selected.
+if (-not $env:SPRING_PROFILES_ACTIVE -and -not $env:APP_SECURITY_MOCK_AUTH_ENABLED) {
+    $env:APP_SECURITY_MOCK_AUTH_ENABLED = "true"
+    Write-Host "Mock authentication is enabled for requests from this computer only." -ForegroundColor Yellow
+}
 Write-Host "Application URL: http://localhost:8080/app/" -ForegroundColor Green
 Write-Host "Temporal UI: http://localhost:8088" -ForegroundColor Green
 

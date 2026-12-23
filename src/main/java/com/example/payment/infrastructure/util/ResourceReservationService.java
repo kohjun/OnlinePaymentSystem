@@ -7,7 +7,9 @@ import io.lettuce.core.RedisCommandExecutionException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.core.RedisOperations;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.SessionCallback;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.serializer.RedisSerializer;
 import org.springframework.stereotype.Service;
@@ -301,6 +303,31 @@ public class ResourceReservationService {
             log.error("Error getting resource status {}: {}", resourceKey, e.getMessage());
             throw new ResourceReservationInfrastructureException(
                     "Redis inventory status read failed: " + resourceKey, e);
+        }
+    }
+
+    /** 여러 리소스의 상태를 한 번의 왕복으로 읽는다. 결과는 요청한 키와 같은 순서이고, 없는 키는 빈 맵이다. */
+    public List<Map<String, Object>> getResourceStatuses(List<String> resourceKeys) {
+        if (resourceKeys.isEmpty()) {
+            return List.of();
+        }
+        try {
+            List<Object> results = redisTemplate.executePipelined(new SessionCallback<>() {
+                @Override
+                @SuppressWarnings("unchecked")
+                public <K, V> Object execute(RedisOperations<K, V> operations) {
+                    resourceKeys.forEach(key -> operations.opsForHash().entries((K) key));
+                    return null;
+                }
+            });
+            return results.stream().map(entries -> {
+                Map<String, Object> status = new HashMap<>();
+                ((Map<?, ?>) entries).forEach((k, v) -> status.put(k.toString(), v));
+                return status;
+            }).toList();
+        } catch (Exception e) {
+            log.error("Error getting {} resource statuses: {}", resourceKeys.size(), e.getMessage());
+            throw new ResourceReservationInfrastructureException("Redis inventory status batch read failed", e);
         }
     }
 

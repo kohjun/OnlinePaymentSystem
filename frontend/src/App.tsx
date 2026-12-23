@@ -75,7 +75,14 @@ export function App() {
       try {
         const oidcCompleted = await completeOidcCallbackIfPresent();
         if (oidcCompleted) setSignedIn(true);
-        const currentIdentity = await api.me();
+        const currentIdentity = await api.me().catch(error => {
+          if (!(error instanceof ApiError) || error.status !== 401 || !authToken.get()) throw error;
+          // 만료됐거나 서버가 재시작되어 못 쓰게 된 토큰을 계속 보내면 공개 화면까지 401이 된다.
+          authToken.clear();
+          setSignedIn(false);
+          notify('로그인이 만료되었습니다. 다시 로그인해 주세요.', 'info');
+          return api.me();
+        });
         setIdentity(currentIdentity);
         refreshWishlist();
       } catch (error) {
@@ -97,13 +104,14 @@ export function App() {
   }, [identity, refreshNotifications]);
 
   useEffect(() => {
+    if (!identityLoaded) return;
     setLoading(true);
     const params = new URLSearchParams({ sort, page: String(page), size: '24' });
     if (saleType) params.set('saleType', saleType);
     if (category) params.set('category', category);
     if (keyword) params.set('keyword', keyword);
     void api.events(params).then(setEvents).catch(error => notify(error.message, 'error')).finally(() => setLoading(false));
-  }, [category, keyword, page, saleType, sort, notify]);
+  }, [category, identityLoaded, keyword, page, saleType, sort, notify]);
 
   // 상품이나 다른 화면을 열 때 목록 아래쪽 스크롤 위치가 남지 않게 한다.
   useEffect(() => {

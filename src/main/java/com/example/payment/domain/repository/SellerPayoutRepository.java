@@ -64,18 +64,20 @@ public interface SellerPayoutRepository extends JpaRepository<SellerPayout, Stri
 
     List<SellerPayout> findByStatusOrderByCreatedAtAsc(SellerPayoutStatus status, Pageable pageable);
 
-    String CURRENT_TRANSFER_REJECTED = """
-            exists (select t.transferId from SellerPayoutTransfer t
-                    where t.payoutId = p.payoutId and t.supersededAt is null
-                      and t.status = com.example.payment.domain.model.marketplace.PayoutTransferStatus.FAILED)
+    String CURRENT_TRANSFER = """
+            select t.transferId from SellerPayoutTransfer t
+            where t.payoutId = p.payoutId and t.supersededAt is null
             """;
+    String NEVER_SENT = "not exists (" + CURRENT_TRANSFER + ")";
+    String CURRENT_TRANSFER_REJECTED = "exists (" + CURRENT_TRANSFER
+            + " and t.status = com.example.payment.domain.model.marketplace.PayoutTransferStatus.FAILED)";
     String READY = "p.status = com.example.payment.domain.model.marketplace.SellerPayoutStatus.READY_FOR_RELEASE and ";
 
-    /** 거절된 송금이 남아 있지 않아 지급 요청을 진행할 수 있는 정산 건. */
-    @Query("select p from SellerPayout p where " + READY + "not " + CURRENT_TRANSFER_REJECTED + " order by p.createdAt asc")
+    /** 아직 송금을 요청하지 않아 지급을 시작할 수 있는 정산 건. 결과를 기다리는 송금이 있으면 제외한다. */
+    @Query("select p from SellerPayout p where " + READY + NEVER_SENT + " order by p.createdAt asc")
     List<SellerPayout> findReleasable(Pageable pageable);
 
-    @Query("select count(p) from SellerPayout p where " + READY + "not " + CURRENT_TRANSFER_REJECTED)
+    @Query("select count(p) from SellerPayout p where " + READY + NEVER_SENT)
     long countReleasable();
 
     /** 송금이 거절되어 운영자가 원인을 확인하고 다시 보내야 하는 정산 건. */

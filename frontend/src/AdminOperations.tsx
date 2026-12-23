@@ -35,7 +35,8 @@ const metadataLabels: Record<string, string> = {
   sourceType: '원천 유형', sourceId: '원천 ID', grossAmount: '총액', platformFee: '플랫폼 수수료',
   pgFee: 'PG 수수료', feeVat: '수수료 부가세', netAmount: '실정산액', paymentMethod: '결제수단',
   scheduleType: '정산방식', businessType: '사업자유형', providerSellerId: 'Toss 셀러 ID',
-  providerSellerStatus: 'Toss KYC', transferAttempt: '송금 시도', transferReference: '송금 참조'
+  providerSellerStatus: 'Toss KYC', transferAttempt: '송금 시도', transferReference: '송금 참조',
+  payoutId: '정산', payoutStatus: '정산 상태', payoutDate: '지급일', lastCheckedAt: '마지막 조회'
 };
 
 export function AdminOperations({ close, notify }: { close: () => void; notify: Notify }) {
@@ -151,7 +152,7 @@ export function AdminOperations({ close, notify }: { close: () => void; notify: 
           {!currentQueue?.items.length ? <div className="admin-empty"><CheckCircle2 /><strong>대기 중인 작업이 없습니다</strong></div>
             : <div className="admin-item-list">{currentQueue.items.map(item => <article key={item.id}>
               <header><div><span>{item.type}</span><strong>{item.title}</strong><small>{item.id} · {item.ownerId || '-'}</small></div><div><span>{item.status}</span>{item.amount != null && <strong>{formatMoney(item.amount)}</strong>}<small>{item.createdAt ? new Date(item.createdAt).toLocaleString('ko-KR') : '-'}</small></div></header>
-              <dl>{Object.entries(item.metadata ?? {}).map(([key, value]) => <div key={key}><dt>{metadataLabels[key] ?? key}</dt><dd>{formatMetadata(value)}</dd></div>)}</dl>
+              <dl>{Object.entries(item.metadata ?? {}).map(([key, value]) => <div key={key}><dt>{metadataLabels[key] ?? key}</dt><dd>{key === 'lastCheckedAt' ? new Date(String(value)).toLocaleString('ko-KR') : formatMetadata(value)}</dd></div>)}</dl>
               <footer>{item.actions.map(action => <button key={action.action} className={`admin-action admin-action--${action.tone}`} onClick={() => { setActionTarget({ queue: currentQueue.queue, item, action }); setNote(''); }}>{action.label}</button>)}</footer>
             </article>)}</div>}
         </section>

@@ -1,29 +1,56 @@
 package com.example.payment.infrastructure.util;
 
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.serializer.GenericToStringSerializer;
+import org.springframework.data.redis.serializer.RedisSerializer;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 슬라이딩 윈도우 알고리즘을 사용한 클라이언트별 속도 제한기
- * Redis와 로컬 캐시를 조합하여 분산 환경에서도 효율적으로 동작
+ * 결제 시작, 입찰, 응모처럼 몰릴 수 있는 요청의 속도 제한기.
+ * 서버마다 두는 토큰 버킷으로 순간 폭주를 먼저 막고, 모든 서버가 함께 쓰는 Redis 고정 윈도우로
+ * 전체 요청 수와 클라이언트별 요청 수를 센다.
  */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class RateLimiter {
 
+    private static final String GLOBAL_KEY = "ratelimit:global";
+    private static final Duration GLOBAL_WINDOW = Duration.ofSeconds(1);
+    private static final long GLOBAL_MAX_REQUESTS = 1000;
+
+    /**
+     * 증가와 만료 설정을 한 번에 실행한다. 따로 보내면 그 사이의 장애로 만료 없는 카운터가 남고,
+     * 한도를 넘긴 뒤에는 키를 지울 때까지 모든 요청이 거절된다. 만료가 없는 키를 만나면 값과 관계없이
+     * 만료를 다시 걸어 이미 남아 있는 키도 스스로 풀리게 한다.
+     */
+    private static final DefaultRedisScript<Long> COUNT_IN_WINDOW = new DefaultRedisScript<>("""
+            local count = redis.call('INCR', KEYS[1])
+            if redis.call('PTTL', KEYS[1]) < 0 then
+              redis.call('PEXPIRE', KEYS[1], ARGV[1])
+            end
+            return count
+            """, Long.class);
+    private static final RedisSerializer<String> ARGUMENT_SERIALIZER = RedisSerializer.string();
+    private static final RedisSerializer<Long> COUNT_SERIALIZER = new GenericToStringSerializer<>(Long.class);
+
     private final RedisTemplate<String, Object> redisTemplate;
 
-    // 로컬 캐시를 통한 최적화 (Redis 부하 감소용)
     private final ConcurrentHashMap<String, TokenBucket> localBuckets = new ConcurrentHashMap<>();
+
+    private Clock clock = Clock.systemUTC();
 
     @Value("${app.rate-limit.capacity:10}")
     private int capacity;
@@ -40,40 +67,30 @@ public class RateLimiter {
     @Value("${app.rate-limit.fail-closed:false}")
     private boolean failClosed;
 
-    // 기본 설정값
-    private static final int DEFAULT_CAPACITY = 10; // 초당 최대 요청 수
-    private static final int DEFAULT_REFILL_RATE = 2; // 초당 충전되는 토큰 수
-
-
     /**
      * 클라이언트 요청의 허용 여부 결정
      * @param clientId 요청 클라이언트 식별자
      * @return 요청 허용 여부
      */
     public boolean allowRequest(String clientId) {
-        // [수정된 부분] 스트레스 테스트를 위해 Rate Limiter 기능을 완전히 무력화합니다.
         String normalizedClientId = clientId == null || clientId.isBlank() ? "anonymous" : clientId.trim();
         TokenBucket bucket = localBuckets.computeIfAbsent(normalizedClientId,
-                key -> new TokenBucket(capacity, refillRate));
-        bucket.refill();
-        if (!bucket.tryConsume()) {
+                key -> new TokenBucket(capacity, refillRate, clock.instant()));
+        if (!bucket.tryConsume(clock.instant())) {
             log.warn("Local rate limit exceeded for client: {}", normalizedClientId);
             return false;
         }
 
         try {
-            if (!checkGlobalRateLimit("ratelimit:global")) {
+            if (countInWindow(GLOBAL_KEY, GLOBAL_WINDOW) > GLOBAL_MAX_REQUESTS) {
                 log.warn("Global rate limit exceeded");
                 return false;
             }
 
-            String redisKey = "ratelimit:client:" + normalizedClientId;
-            Long currentCount = redisTemplate.opsForValue().increment(redisKey, 1);
-            if (currentCount != null && currentCount == 1) {
-                redisTemplate.expire(redisKey, Duration.ofSeconds(clientWindowSeconds));
-            }
-            if (currentCount != null && currentCount > clientMaxRequests) {
-                log.warn("Redis rate limit exceeded for client: {}, count={}", normalizedClientId, currentCount);
+            long clientCount = countInWindow("ratelimit:client:" + normalizedClientId,
+                    Duration.ofSeconds(clientWindowSeconds));
+            if (clientCount > clientMaxRequests) {
+                log.warn("Redis rate limit exceeded for client: {}, count={}", normalizedClientId, clientCount);
                 return false;
             }
             return true;
@@ -82,68 +99,22 @@ public class RateLimiter {
                     normalizedClientId, failClosed, e.getMessage());
             return !failClosed;
         }
-
-        /*
-        // 클라이언트 등급에 따른 토큰 버킷 파라미터 선택
-        int capacity =  DEFAULT_CAPACITY;
-        int refillRate =  DEFAULT_REFILL_RATE;
-
-        // 로컬 캐시에서 버킷 확인
-        TokenBucket bucket = localBuckets.computeIfAbsent(clientId,
-                k -> new TokenBucket(capacity, refillRate));
-
-        // 글로벌 속도 제한 먼저 확인 (시스템 과부하 방지용)
-        String globalRateKey = "ratelimit:global";
-        boolean globalAllowed = checkGlobalRateLimit(globalRateKey);
-
-        if (!globalAllowed) {
-            log.warn("Global rate limit exceeded");
-            return false;
-        }
-
-        // 로컬 버킷 상태 갱신
-        bucket.refill();
-
-        // 토큰 사용 가능 여부 확인
-        if (bucket.tryConsume()) {
-            // Redis에 클라이언트별 사용량 기록 (분산 환경 동기화용)
-            String redisKey = "ratelimit:" + clientId;
-            Long currentCount = redisTemplate.opsForValue().increment(redisKey, 1);
-
-            // 키 만료 설정 (첫 요청인 경우)
-            if (currentCount != null && currentCount == 1) {
-                redisTemplate.expire(redisKey, Duration.ofSeconds(60));
-            }
-
-            return true;
-        }
-
-        log.warn("Rate limit exceeded for client: {}", clientId);
-        return false;
-        */
     }
 
-    /**
-     * 전체 시스템 부하 관리를 위한 글로벌 속도 제한
-     */
-    private boolean checkGlobalRateLimit(String key) {
-        Long currentValue = redisTemplate.opsForValue().increment(key, 1);
-
-        // 키 만료 설정 (첫 요청인 경우)
-        if (currentValue != null && currentValue == 1) {
-            redisTemplate.expire(key, Duration.ofSeconds(1)); // 1초 윈도우
-        }
-
-        // 글로벌 제한: 초당 1000 요청
-        return currentValue != null && currentValue <= 1000;
+    /** 가득 찬 버킷은 새 버킷과 같으므로 지워도 제한이 느슨해지지 않는다. 지우지 않으면 요청자 수만큼 쌓인다. */
+    @Scheduled(fixedDelayString = "${app.rate-limit.eviction-delay-ms:60000}")
+    public void evictIdleBuckets() {
+        Instant now = clock.instant();
+        localBuckets.values().removeIf(bucket -> bucket.isFull(now));
     }
 
-    /**
-     * 클라이언트 등급 확인 (실제 구현에서는 DB 조회 등 필요)
-     */
-    private boolean isPremuimClient(String clientId) {
-        // 실제 구현에서는 사용자 서비스 또는 DB에서 클라이언트 등급 조회
-        return clientId != null && clientId.startsWith("premium-");
+    private long countInWindow(String key, Duration window) {
+        Long count = redisTemplate.execute(COUNT_IN_WINDOW, ARGUMENT_SERIALIZER, COUNT_SERIALIZER,
+                List.of(key), String.valueOf(window.toMillis()));
+        if (count == null) {
+            throw new IllegalStateException("Rate limit counter returned no value: " + key);
+        }
+        return count;
     }
 
     /**
@@ -158,31 +129,34 @@ public class RateLimiter {
         private int tokens;
         private Instant lastRefillTime;
 
-        public TokenBucket(int capacity, int refillRate) {
+        TokenBucket(int capacity, int refillRate, Instant now) {
             this.capacity = capacity;
             this.refillRate = refillRate;
             this.tokens = capacity; // 초기 상태는 가득 참
-            this.lastRefillTime = Instant.now();
+            this.lastRefillTime = now;
         }
 
-        public synchronized void refill() {
-            Instant now = Instant.now();
-            long secondsSinceLastRefill = Duration.between(lastRefillTime, now).getSeconds();
-
-            if (secondsSinceLastRefill > 0) {
-                // 경과 시간에 비례해 토큰 충전
-                int tokensToAdd = (int) (secondsSinceLastRefill * refillRate);
-                tokens = Math.min(capacity, tokens + tokensToAdd);
-                lastRefillTime = now;
-            }
-        }
-
-        public synchronized boolean tryConsume() {
+        synchronized boolean tryConsume(Instant now) {
+            refill(now);
             if (tokens > 0) {
                 tokens--;
                 return true;
             }
             return false;
+        }
+
+        synchronized boolean isFull(Instant now) {
+            refill(now);
+            return tokens >= capacity;
+        }
+
+        private void refill(Instant now) {
+            long secondsSinceLastRefill = Duration.between(lastRefillTime, now).getSeconds();
+            if (secondsSinceLastRefill > 0) {
+                // 경과 시간에 비례해 토큰 충전
+                tokens = (int) Math.min(capacity, tokens + secondsSinceLastRefill * refillRate);
+                lastRefillTime = now;
+            }
         }
     }
 }

@@ -269,15 +269,17 @@ app:
     response-headers-enabled: true
   security:
     mock-auth:
-      enabled: true
+      # 요청 헤더의 신원과 권한을 그대로 믿는 로컬 개발용 기능이라 기본으로 끈다.
+      # scripts/run-local.ps1과 데스크톱 앱이 APP_SECURITY_MOCK_AUTH_ENABLED로 켠다.
+      enabled: false
       default-user-id: USER-CUST-1049
       default-customer-id: CUST-1049
-      default-roles: CUSTOMER,ADMIN
+      default-roles: CUSTOMER
     local-auth:
       # 자체 계정 회원가입/로그인. 외부 IdP를 붙이면 꺼야 한다.
       enabled: ${LOCAL_AUTH_ENABLED:true}
-      # 로컬 개발용 기본값. 운영에서는 반드시 환경변수로 교체한다.
-      jwt-secret: ${LOCAL_AUTH_JWT_SECRET:everysale-local-development-signing-secret-change-me}
+      # 비워 두면 실행할 때마다 새 키를 만든다. 재시작해도 로그인을 유지하거나 서버를 여러 대 띄우려면 정한다.
+      jwt-secret: ${LOCAL_AUTH_JWT_SECRET:}
       issuer: everysale-local
       token-validity-minutes: ${LOCAL_AUTH_TOKEN_MINUTES:720}
     external-auth:

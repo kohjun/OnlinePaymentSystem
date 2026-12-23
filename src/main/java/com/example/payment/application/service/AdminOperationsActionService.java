@@ -54,6 +54,7 @@ public class AdminOperationsActionService {
                 case "paymentRefundFailures" -> retryPaymentRefund(normalizedItemId, normalizedQueue, normalizedAction, safeRequest);
                 case "paymentRecovery" -> recheck(normalizedItemId, normalizedAction);
                 case "payoutRelease" -> releasePayout(normalizedItemId, normalizedAction);
+                case "payoutUnconfirmed" -> recheckPayoutTransfer(normalizedItemId, normalizedAction);
                 case "payoutRejected" -> resendPayout(normalizedItemId, normalizedAction, safeRequest, principal);
                 case "payoutRecovery" -> markPayoutRecovered(normalizedItemId, normalizedAction);
                 default -> throw new IllegalArgumentException("Unsupported operations queue: " + normalizedQueue);
@@ -190,6 +191,15 @@ public class AdminOperationsActionService {
             throw unsupported(action, "payoutRelease");
         }
         return sellerPayoutService.releasePayout(payoutId);
+    }
+
+    private Object recheckPayoutTransfer(String transferId, String action) {
+        if (!"recheck".equals(action)) {
+            throw unsupported(action, "payoutUnconfirmed");
+        }
+        var transfer = sellerPayoutService.recheckTransfer(transferId);
+        return java.util.Map.of("payoutId", transfer.getPayoutId(), "transferId", transferId,
+                "status", transfer.getStatus());
     }
 
     private Object resendPayout(String payoutId,

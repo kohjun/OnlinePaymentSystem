@@ -399,11 +399,11 @@ export function SellerSettlements({ sellerId, notify }: { sellerId: string; noti
             <span>상태 · 송금 추적</span>
             <strong className={`status-text status-text--${payout.status.toLowerCase()}`}>{payoutLabels[payout.status]}</strong>
             {payout.transferStatus && (
-              <small>송금: {payout.transferStatus === 'PROCESSING' ? '은행 이체 진행 중' : payout.transferStatus === 'SUCCEEDED' ? '은행 입금 완료' : payout.transferStatus === 'FAILED' ? '송금이 거절되어 운영자가 확인하고 있습니다' : payout.transferStatus}{payout.providerTransferId ? ` (${payout.providerTransferId})` : ''}</small>
+              <small>송금: {payout.transferStatus === 'PROCESSING' ? '은행 이체 진행 중' : payout.transferStatus === 'SUCCEEDED' ? '은행 입금 완료' : payout.transferStatus === 'FAILED' ? '송금이 거절되어 운영자가 확인하고 있습니다' : payout.transferStatus === 'UNKNOWN' ? '송금 결과를 확인하고 있습니다' : payout.transferStatus}{payout.providerTransferId ? ` (${payout.providerTransferId})` : ''}</small>
             )}
             {payout.releasedAt && <small>{new Date(payout.releasedAt).toLocaleString('ko-KR')}</small>}
             <div className="payout-row-actions">
-              {payout.status === 'READY_FOR_RELEASE' && account?.status === 'VERIFIED' && payout.transferStatus !== 'PROCESSING' && payout.transferStatus !== 'FAILED' && (
+              {payout.status === 'READY_FOR_RELEASE' && account?.status === 'VERIFIED' && !payout.transferStatus && (
                 <button type="button" className="secondary-button" disabled={busy} onClick={() => void requestRelease(payout.payoutId)}>정산 지급 요청</button>
               )}
               {sandboxStatus?.enabled && payout.transferStatus === 'PROCESSING' && (
