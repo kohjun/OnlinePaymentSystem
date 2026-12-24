@@ -242,10 +242,16 @@ abstract class ApiV1IntegrationTestSupport extends TestcontainersIntegrationSupp
     }
 
     protected ResponseEntity<Object> admin(HttpMethod method, String path, String tenantId, String role, Object body) {
+        return rest.exchange("/api/admin/api-keys" + path, method,
+                new HttpEntity<>(body, signedInHeaders(tenantId, role)), Object.class);
+    }
+
+    /** 화면에 로그인한 사람의 요청 */
+    protected HttpHeaders signedInHeaders(String tenantId, String role) {
         HttpHeaders headers = headers(null);
         headers.set("X-Tenant-Id", tenantId);
         headers.set("X-EverySale-Roles", role);
-        return rest.exchange("/api/admin/api-keys" + path, method, new HttpEntity<>(body, headers), Object.class);
+        return headers;
     }
 
     protected HttpEntity<Object> json(String key, Object body) {

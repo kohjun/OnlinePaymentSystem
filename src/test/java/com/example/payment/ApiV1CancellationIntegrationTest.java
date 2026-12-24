@@ -17,7 +17,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.TransientDataAccessResourceException;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -44,6 +47,7 @@ import static com.example.payment.FullCommerceTestcontainersSupport.TOSS_PAYMENT
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -154,6 +158,87 @@ class ApiV1CancellationIntegrationTest extends ApiV1IntegrationTestSupport {
         assertRefundedOnce(bookingId);
         // 자리가 돌아왔으므로 같은 고객이 다시 예약할 수 있다.
         assertEquals(201, book(agent, booking("cust-1", 2)).getStatusCode().value());
+    }
+
+    @Test
+    void merchantDecidesOnTheScreen() throws Exception {
+        String approved = confirmed(agent, "cust-1");
+        String rejected = confirmed(agent, "cust-2");
+        request(agent, approved, TOTAL, "일정이 바뀌었습니다");
+        request(agent, rejected, TOTAL, null);
+        assertEquals(Map.of("awaitingApproval", 2), onScreen(HttpMethod.GET, "/cancellations/summary", null).getBody());
+
+        Map<String, Object> waiting = onScreen(HttpMethod.GET, "?cancellationStatus=AWAITING_APPROVAL", null).getBody();
+        assertEquals(List.of(rejected, approved), ids(waiting));
+        Map<String, Object> shown = ((List<Map<String, Object>>) waiting.get("items")).get(1);
+        assertEquals(Map.of("reference", "cust-1", "name", "김고객", "phone", "010-1234-5678"), shown.get("customer"));
+        assertEquals("일정이 바뀌었습니다", ((Map<?, ?>) shown.get("cancellation")).get("reason"));
+
+        ResponseEntity<Map> refunded = onScreen(HttpMethod.POST, "/" + approved + "/cancellation/approve", null);
+        assertEquals("CANCELLED", refunded.getBody().get("status"));
+        assertEquals("COMPLETED", cancellation(refunded).get("status"));
+        assertEquals(refunded.getBody(), onScreen(HttpMethod.POST, "/" + approved + "/cancellation/approve", null).getBody());
+        ResponseEntity<Map> refused = onScreen(HttpMethod.POST, "/" + rejected + "/cancellation/reject",
+                Map.of("reason", "재료를 이미 준비했습니다"));
+        assertEquals("REJECTED", cancellation(refused).get("status"));
+        assertProblem(onScreen(HttpMethod.POST, "/" + rejected + "/cancellation/approve", null), 409, "INVALID_BOOKING_STATE");
+
+        assertEquals("재료를 이미 준비했습니다",
+                cancellation(get("/bookings/" + rejected, agent)).get("rejectionReason"));
+        assertEquals("CANCELED", toss(approved).get("status"));
+        assertEquals("DONE", toss(rejected).get("status"));
+        assertEquals(1, TOSS_CANCEL_CALLS.get());
+        assertStock(SLOT, 10, 8, 0);
+        assertEquals(Map.of("awaitingApproval", 0), onScreen(HttpMethod.GET, "/cancellations/summary", null).getBody());
+        // 키가 아니라 사람이 결정했다고 남는다.
+        assertEquals(2, count("""
+                select count(*) from booking_cancellations
+                where booking_id in (?, ?) and decided_by is null and decided_by_user = 'USER-merchant-1'
+                """, approved, rejected));
+        assertEquals(List.of("BOOKING_CANCELLATION_REJECTED"), jdbc.queryForList(
+                "select action from security_audit_events where resource_id = ? and outcome = 'GRANTED'", String.class, rejected));
+    }
+
+    @Test
+    void screenIsOnlyForAdministratorsOfTheMerchant() throws Exception {
+        String bookingId = confirmed(agent, "cust-1");
+        request(agent, bookingId, TOTAL, null);
+        String approve = "/" + bookingId + "/cancellation/approve";
+        String reject = "/" + bookingId + "/cancellation/reject";
+        String list = "?cancellationStatus=AWAITING_APPROVAL";
+
+        for (String path : List.of(list, "/cancellations/summary")) {
+            assertEquals(403, onScreen(tenant, "CUSTOMER", HttpMethod.GET, path, null).getStatusCode().value());
+            assertEquals(401, rest.exchange("/api/admin/bookings" + path, HttpMethod.GET, json(server, null), String.class)
+                    .getStatusCode().value());
+        }
+        assertEquals(403, onScreen(tenant, "CUSTOMER", HttpMethod.POST, approve, null).getStatusCode().value());
+        assertEquals(403, onScreen(tenant, "SELLER", HttpMethod.POST, reject, Map.of("reason", "거절")).getStatusCode().value());
+        assertEquals(List.of(), ids(onScreen(otherTenant, "ADMIN", HttpMethod.GET, list, null).getBody()));
+        assertEquals(Map.of("awaitingApproval", 0),
+                onScreen(otherTenant, "ADMIN", HttpMethod.GET, "/cancellations/summary", null).getBody());
+        assertProblem(onScreen(otherTenant, "ADMIN", HttpMethod.POST, approve, null), 404, "BOOKING_NOT_FOUND");
+        assertProblem(onScreen(otherTenant, "ADMIN", HttpMethod.POST, reject, Map.of("reason", "거절")), 404, "BOOKING_NOT_FOUND");
+
+        assertInvalid(onScreen(HttpMethod.GET, "", null), "cancellationStatus");
+        assertInvalid(onScreen(HttpMethod.GET, "?cancellationStatus=DONE", null), "cancellationStatus");
+        assertInvalid(onScreen(HttpMethod.GET, list + "&cursor=x", null), "cursor");
+        assertInvalid(onScreen(HttpMethod.POST, reject, Map.of("reason", " ")), "reason");
+        assertEquals("AWAITING_APPROVAL", cancellation(get("/bookings/" + bookingId, agent)).get("status"));
+        assertNotRefunded(bookingId);
+    }
+
+    @Test
+    void refundCannotStartWithoutExactlyOneDecider() throws Exception {
+        String bookingId = confirmed(agent, "cust-1");
+        request(agent, bookingId, TOTAL, null);
+        String start = "update booking_cancellations set status = 'PROCESSING', decided_at = now(), ";
+
+        for (String decider : List.of("decided_by = null", "decided_by = requested_by, decided_by_user = 'USER-1'")) {
+            assertThrows(DataIntegrityViolationException.class,
+                    () -> jdbc.update(start + decider + " where booking_id = ?", bookingId));
+        }
+        assertNotRefunded(bookingId);
     }
 
     @Test
@@ -608,6 +693,17 @@ class ApiV1CancellationIntegrationTest extends ApiV1IntegrationTestSupport {
 
     private ResponseEntity<Map> reject(String key, String bookingId, String reason) {
         return call(HttpMethod.POST, "/bookings/" + bookingId + "/cancellation/reject", key, Map.of("reason", reason));
+    }
+
+    /** 고객사의 관리자가 예약 관리 화면에서 보낸 요청 */
+    private ResponseEntity<Map> onScreen(HttpMethod method, String path, Object body) {
+        return onScreen(tenant, "ADMIN", method, path, body);
+    }
+
+    private ResponseEntity<Map> onScreen(String tenantId, String role, HttpMethod method, String path, Object body) {
+        HttpHeaders headers = signedInHeaders(tenantId, role);
+        headers.set("X-EverySale-User-Id", "USER-merchant-1");
+        return rest.exchange("/api/admin/bookings" + path, method, new HttpEntity<>(body, headers), Map.class);
     }
 
     private Map<String, Object> body(long expectedRefund, String reason) {

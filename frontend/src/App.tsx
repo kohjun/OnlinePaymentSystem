@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Heart, LogIn, LogOut, Loader2, MapPin, Maximize2, Minus, PackageCheck, Plus, Search, ShieldCheck, ShoppingBag, Store, Trash2, UserRound, X } from 'lucide-react';
+import { AlertCircle, Bell, CalendarCheck, Check, CheckCheck, ChevronLeft, ChevronRight, Heart, LogIn, LogOut, Loader2, MapPin, Maximize2, Minus, PackageCheck, Plus, Search, ShieldCheck, ShoppingBag, Store, Trash2, UserRound, X } from 'lucide-react';
 import { ApiError, api, authToken, completeOidcCallbackIfPresent } from './api';
 import { EventCard, formatMoney } from './EventCard';
 import { EventDetail } from './EventDetail';
 import { SellerCenter } from './SellerCenter';
 import { AdminOperations } from './AdminOperations';
+import { BookingAdmin } from './BookingAdmin';
 import { AuthPanel } from './AuthPanel';
 import { CheckoutRecovery, pendingCheckoutKey } from './CheckoutRecovery';
 import { RefundAccountCorrection } from './RefundAccount';
@@ -32,7 +33,8 @@ export function App() {
   const [orders, setOrders] = useState<MarketplaceOrder[]>();
   const [addressBookOpen, setAddressBookOpen] = useState(false);
   const [sellerCenterOpen, setSellerCenterOpen] = useState(false);
-  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState<false | 'OPERATIONS' | 'BOOKINGS'>(false);
+  const [waitingCancellations, setWaitingCancellations] = useState<number>();
   const [wishlist, setWishlist] = useState<WishlistItem[]>();
   const [wishlistOpen, setWishlistOpen] = useState(false);
   const [notificationInbox, setNotificationInbox] = useState<NotificationInbox>();
@@ -55,6 +57,10 @@ export function App() {
 
   const refreshNotifications = useCallback(() => {
     void api.notificationInbox().then(setNotificationInbox).catch(() => undefined);
+  }, []);
+
+  const refreshWaitingCancellations = useCallback(() => {
+    void api.bookingCancellationSummary().then(summary => setWaitingCancellations(summary.awaitingApproval)).catch(() => undefined);
   }, []);
 
   const toggleWishlist = useCallback((saleEventId: string, wishlisted: boolean) => {
@@ -105,6 +111,15 @@ export function App() {
     const timer = window.setInterval(refreshNotifications, 30_000);
     return () => window.clearInterval(timer);
   }, [identity, refreshNotifications]);
+
+  const admin = Boolean(identity?.roles.includes('ADMIN'));
+  useEffect(() => {
+    setWaitingCancellations(undefined);
+    if (!admin) return;
+    refreshWaitingCancellations();
+    const timer = window.setInterval(refreshWaitingCancellations, 30_000);
+    return () => window.clearInterval(timer);
+  }, [admin, refreshWaitingCancellations]);
 
   useEffect(() => {
     if (!identityLoaded) return;
@@ -187,7 +202,7 @@ export function App() {
     setSellerCenterOpen(true);
   }
 
-  function openAdmin() {
+  function openAdmin(screen: 'OPERATIONS' | 'BOOKINGS') {
     if (!identity) return requireAuthentication();
     setSelected(undefined);
     setOrders(undefined);
@@ -197,7 +212,7 @@ export function App() {
     setNotificationsOpen(false);
     setAuthOpen(false);
     setRefundAccountOrderId(undefined);
-    setAdminOpen(true);
+    setAdminOpen(screen);
   }
 
   function openAuth() {
@@ -328,7 +343,11 @@ export function App() {
           {searchValue && <button type="button" onClick={() => { setSearchValue(''); setKeyword(''); }} title="검색어 지우기"><X size={16} /></button>}
         </form>
         <nav className="header-actions" aria-label="사용자 메뉴">
-          {identity?.roles.includes('ADMIN') && <button className="header-actions__admin" type="button" title="운영 관리" onClick={openAdmin}><ShieldCheck /><span>운영 관리</span></button>}
+          {admin && <button className="header-actions__admin" type="button" title="운영 관리" onClick={() => openAdmin('OPERATIONS')}><ShieldCheck /><span>운영 관리</span></button>}
+          {admin && <button className="header-actions__bookings" type="button" title="예약 관리" onClick={() => openAdmin('BOOKINGS')}
+            aria-label={`예약 관리, 승인할 취소 ${waitingCancellations ?? 0}건`}>
+            <CalendarCheck /><span>예약 관리</span>{Boolean(waitingCancellations) && <span className="badge-count">{Math.min(waitingCancellations!, 99)}</span>}
+          </button>}
           <button type="button" title="상품 판매" onClick={openSellerCenter}><Store /><span>상품 판매</span></button>
           <button type="button" title="찜 목록" onClick={openWishlist}><Heart /><span>찜</span></button>
           <button type="button" onClick={openNotifications} title="거래 알림" aria-label={`거래 알림 ${notificationInbox?.unreadCount ?? 0}개`}>
@@ -353,7 +372,9 @@ export function App() {
       {refundAccountOrderId && identity
         ? <RefundAccountCorrection key={refundAccountOrderId} orderId={refundAccountOrderId} close={() => void openOrders()} notify={notify} />
         : selected ? <EventDetail event={selected} identity={identity} onClose={() => setSelected(undefined)} onRequireAuthentication={openAuth} notify={notify} />
-        : adminOpen ? <AdminOperations close={() => setAdminOpen(false)} notify={notify} />
+        : adminOpen === 'OPERATIONS' ? <AdminOperations close={() => setAdminOpen(false)} notify={notify} />
+        : adminOpen === 'BOOKINGS' ? <BookingAdmin waiting={waitingCancellations} refreshWaiting={refreshWaitingCancellations}
+            close={() => setAdminOpen(false)} notify={notify} />
           : sellerCenterOpen && identity ? <SellerCenter identity={identity} close={() => setSellerCenterOpen(false)} notify={notify} onIdentityChange={setIdentity} />
           : addressBookOpen ? <AddressBook close={() => setAddressBookOpen(false)} notify={notify} />
           : authOpen ? <AuthPanel close={() => setAuthOpen(false)} notify={notify} onAuthenticated={afterAuthenticated} />

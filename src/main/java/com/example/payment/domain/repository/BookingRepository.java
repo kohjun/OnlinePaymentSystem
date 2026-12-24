@@ -33,6 +33,9 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
     @EntityGraph(attributePaths = "cancellation")
     Optional<Booking> findByCheckoutToken(String checkoutToken);
 
+    /** 가장 최근의 취소 요청이 이 상태인 예약 수 */
+    long countByTenantIdAndCancellationStatus(String tenantId, CancellationStatus status);
+
     /** 진행 중인 예약. ux_bookings_active_customer와 같은 조건이라 많아야 하나다. */
     @Query("""
             SELECT b FROM Booking b

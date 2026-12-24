@@ -456,6 +456,48 @@ export interface AdminOperationsAudit {
   events: AdminAuditEvent[];
 }
 
+export type BookingCancellationStatus = 'AWAITING_APPROVAL' | 'PROCESSING' | 'COMPLETED' | 'REJECTED' | 'FAILED';
+
+/** 취소를 요청한 적이 있는 예약. 시각은 모두 예약한 곳의 시간대로 적혀 있다. */
+export interface AdminBooking {
+  bookingId: string;
+  slot: { slotId: string; title: string; startsAt: string; endsAt: string };
+  quantity: number;
+  customer: { reference: string; name?: string; phone?: string };
+  cancellation: {
+    status: BookingCancellationStatus;
+    refund: { amount: number };
+    reason?: string;
+    rejectionReason?: string;
+    requestedAt: string;
+  };
+}
+
+export interface AdminBookingPage {
+  items: AdminBooking[];
+  nextCursor?: string;
+}
+
+export type ApiKeyKind = 'SERVER' | 'AGENT';
+
+export interface ApiKey {
+  apiKeyId: string;
+  name: string;
+  kind: ApiKeyKind;
+  scopes: string[];
+  hint: string;
+  createdAt: string;
+  expiresAt?: string;
+  revokedAt?: string;
+}
+
+export interface ApiKeyInput {
+  name: string;
+  kind: ApiKeyKind;
+  scopes: string[];
+  expiresAt?: string;
+}
+
 export interface SystemHealth {
   status: string;
   components?: Record<string, { status?: string; connected?: boolean }>;

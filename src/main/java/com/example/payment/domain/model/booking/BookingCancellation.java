@@ -50,6 +50,10 @@ public class BookingCancellation {
     @Column(name = "decided_by")
     private String decidedBy;
 
+    /** 관리자 화면에서 승인하거나 거절한 사람. 결정한 키가 있으면 없다. */
+    @Column(name = "decided_by_user")
+    private String decidedByUser;
+
     @Column(name = "requested_at", nullable = false, updatable = false)
     private Instant requestedAt;
 
@@ -68,13 +72,13 @@ public class BookingCancellation {
         return "booking-cancel-" + cancellationId;
     }
 
-    void approve(String apiKeyId, Instant now) {
-        decide(CancellationStatus.PROCESSING, apiKeyId, now);
+    void approve(String apiKeyId, String userId, Instant now) {
+        decide(CancellationStatus.PROCESSING, apiKeyId, userId, now);
     }
 
-    void reject(String apiKeyId, String reason, Instant now) {
+    void reject(String apiKeyId, String userId, String reason, Instant now) {
         rejectionReason = reason;
-        decide(CancellationStatus.REJECTED, apiKeyId, now);
+        decide(CancellationStatus.REJECTED, apiKeyId, userId, now);
     }
 
     void complete(long refunded, Instant now) {
@@ -94,8 +98,9 @@ public class BookingCancellation {
         checkedAt = now;
     }
 
-    private void decide(CancellationStatus decision, String apiKeyId, Instant now) {
+    private void decide(CancellationStatus decision, String apiKeyId, String userId, Instant now) {
         decidedBy = apiKeyId;
+        decidedByUser = userId;
         decidedAt = now;
         checkedAt = now;
         status = decision;

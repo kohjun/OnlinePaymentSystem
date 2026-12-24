@@ -144,14 +144,14 @@ public class Booking {
         updatedAt = now;
     }
 
-    /** 이때부터 환불을 시작할 수 있다. */
-    public void approveCancellation(String apiKeyId, Instant now) {
-        cancellation.approve(apiKeyId, now);
+    /** 이때부터 환불을 시작할 수 있다. 결정한 키와 사람 가운데 하나만 있다. */
+    public void approveCancellation(String apiKeyId, String userId, Instant now) {
+        cancellation.approve(apiKeyId, userId, now);
         updatedAt = now;
     }
 
-    public void rejectCancellation(String apiKeyId, String reason, Instant now) {
-        cancellation.reject(apiKeyId, reason, now);
+    public void rejectCancellation(String apiKeyId, String userId, String reason, Instant now) {
+        cancellation.reject(apiKeyId, userId, reason, now);
         updatedAt = now;
     }
 

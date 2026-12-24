@@ -101,7 +101,8 @@ class BookingCancellationWriter {
     void reject(BookingCaller caller, String bookingId, String reason) {
         Booking booking = lock(caller, bookingId);
         switch (cancellationStatus(booking)) {
-            case AWAITING_APPROVAL -> booking.rejectCancellation(caller.apiKeyId(), reason, BookingWriter.now());
+            case AWAITING_APPROVAL -> booking.rejectCancellation(caller.apiKeyId(), caller.userId(), reason,
+                    BookingWriter.now());
             case REJECTED -> {
                 // 처음 거절한 사유를 그대로 둔다.
             }
@@ -150,7 +151,7 @@ class BookingCancellationWriter {
     }
 
     private Optional<ApprovedRefund> approve(Booking booking, BookingCaller caller, PaymentRecord payment, Instant now) {
-        booking.approveCancellation(caller.apiKeyId(), now);
+        booking.approveCancellation(caller.apiKeyId(), caller.userId(), now);
         if (payment == null) {
             cancel(booking, 0, now);
             return Optional.empty();
