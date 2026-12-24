@@ -1,15 +1,19 @@
 import type {
   AdminBooking,
-  AdminBookingPage,
+  AdminBookingQuery,
+  AdminOffering,
   AdminOperationsAudit,
   ApiKey,
   ApiKeyInput,
   AuthToken,
   AuthRuntimeConfig,
   AdminOperationsQueues,
+  AdminSlot,
+  CursorPage,
   DistributionReadiness,
   AuctionStatus,
   BookingCancellationStatus,
+  CancelledBooking,
   Identity,
   InventoryInspection,
   ListingMedia,
@@ -17,6 +21,7 @@ import type {
   MarketplaceEvent,
   MarketplaceNotification,
   NotificationInbox,
+  OfferingInput,
   MarketplaceOrder,
   Page,
   PaymentConfig,
@@ -31,6 +36,7 @@ import type {
   SellerProfile,
   SettlementStatement,
   ShippingAddress,
+  SlotInput,
   SystemHealth,
   SellerPayout,
   SellerPayoutAccount,
@@ -87,6 +93,12 @@ export const authToken = {
 function authHeaders(): Record<string, string> {
   const token = authToken.get();
   return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** 값이 없는 조건은 뺀다. */
+function queryString(values: object) {
+  const params = new URLSearchParams(Object.entries(values).filter(([, value]) => value != null)).toString();
+  return params && `?${params}`;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -386,16 +398,31 @@ export const api = {
     `/api/admin/operations/queues/${encodeURIComponent(queue)}/items/${encodeURIComponent(itemId)}/actions/${encodeURIComponent(action)}`,
     { method: 'POST', body: JSON.stringify({ note: note || undefined, idempotencyKey: crypto.randomUUID() }) }
   ),
-  adminBookings: (cancellationStatus: BookingCancellationStatus, cursor?: string) => request<AdminBookingPage>(
-    `/api/admin/bookings?${new URLSearchParams({ cancellationStatus, ...(cursor && { cursor }) })}`
+  adminBookings: (query: AdminBookingQuery) => request<CursorPage<AdminBooking>>(`/api/admin/bookings${queryString(query)}`),
+  cancelledBookings: (cancellationStatus: BookingCancellationStatus, cursor?: string) => request<CursorPage<CancelledBooking>>(
+    `/api/admin/bookings${queryString({ cancellationStatus, cursor })}`
   ),
   bookingCancellationSummary: () => request<{ awaitingApproval: number }>('/api/admin/bookings/cancellations/summary'),
-  approveBookingCancellation: (bookingId: string) => request<AdminBooking>(
+  approveBookingCancellation: (bookingId: string) => request<CancelledBooking>(
     `/api/admin/bookings/${encodeURIComponent(bookingId)}/cancellation/approve`, { method: 'POST' }
   ),
-  rejectBookingCancellation: (bookingId: string, reason: string) => request<AdminBooking>(
+  rejectBookingCancellation: (bookingId: string, reason: string) => request<CancelledBooking>(
     `/api/admin/bookings/${encodeURIComponent(bookingId)}/cancellation/reject`,
     { method: 'POST', body: JSON.stringify({ reason }) }
+  ),
+  adminOfferings: () => request<AdminOffering[]>('/api/admin/offerings'),
+  /** @param updatedAt 고치기 전에 본 값. 새로 등록할 때는 없다 */
+  saveOffering: (offeringId: string, body: OfferingInput, updatedAt?: string) => request<AdminOffering>(
+    `/api/admin/offerings/${encodeURIComponent(offeringId)}${queryString({ updatedAt })}`,
+    { method: 'PUT', body: JSON.stringify(body) }
+  ),
+  adminSlots: (query: { from: string; offeringId?: string; cursor?: string }) => request<CursorPage<AdminSlot>>(
+    `/api/admin/slots${queryString(query)}`
+  ),
+  /** @param updatedAt 고치기 전에 본 값. 새로 등록할 때는 없다 */
+  saveSlot: (slotId: string, body: SlotInput, updatedAt?: string) => request<AdminSlot>(
+    `/api/admin/slots/${encodeURIComponent(slotId)}${queryString({ updatedAt })}`,
+    { method: 'PUT', body: JSON.stringify({ ...body, seating: 'GENERAL' }) }
   ),
   apiKeys: () => request<ApiKey[]>('/api/admin/api-keys'),
   issueApiKey: (body: ApiKeyInput) => request<ApiKey & { key: string }>('/api/admin/api-keys', {

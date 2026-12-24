@@ -16,7 +16,7 @@ vi.mock('./api', () => ({
     markNotificationRead: vi.fn(),
     tossIntentStatus: vi.fn(),
     bookingCancellationSummary: vi.fn(),
-    adminBookings: vi.fn(),
+    cancelledBookings: vi.fn(),
     authConfig: vi.fn(() => Promise.resolve({ mode: 'LOCAL', scopes: [] }))
   }
 }));
@@ -117,7 +117,7 @@ describe('App booking administration', () => {
     vi.mocked(api.listWishlist).mockResolvedValue([]);
     vi.mocked(api.notificationInbox).mockResolvedValue({ unreadCount: 0, notifications: [] } as never);
     vi.mocked(api.bookingCancellationSummary).mockResolvedValue({ awaitingApproval: 2 });
-    vi.mocked(api.adminBookings).mockResolvedValue({ items: [] });
+    vi.mocked(api.cancelledBookings).mockResolvedValue({ items: [] });
   });
 
   it('tells an administrator how many cancellations wait and opens them', async () => {

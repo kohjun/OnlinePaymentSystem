@@ -200,6 +200,23 @@ class ApiV1CancellationIntegrationTest extends ApiV1IntegrationTestSupport {
     }
 
     @Test
+    void screenListsWhoBookedEachSlot() throws Exception {
+        assertEquals(201, putSlot(server, "slot-other", slot("pottery")).getStatusCode().value());
+        String paid = confirmed(agent, "cust-1");
+        String held = id(book(agent, booking("cust-2", 1)));
+        String elsewhere = id(book(server, Map.of("slotId", "slot-other", "quantity", 1,
+                "customer", Map.of("reference", "cust-1"))));
+
+        assertEquals(List.of(elsewhere, held, paid), ids(onScreen(HttpMethod.GET, "", null).getBody()));
+        assertEquals(List.of(held, paid), ids(onScreen(HttpMethod.GET, "?slotId=" + SLOT, null).getBody()));
+        Map<String, Object> confirmed = onScreen(HttpMethod.GET, "?status=CONFIRMED", null).getBody();
+        assertEquals(List.of(paid), ids(confirmed));
+        assertEquals("김고객", ((Map<?, ?>) ((List<Map<String, Object>>) confirmed.get("items")).get(0)
+                .get("customer")).get("name"));
+        assertEquals(List.of(), ids(onScreen(otherTenant, "ADMIN", HttpMethod.GET, "", null).getBody()));
+    }
+
+    @Test
     void screenIsOnlyForAdministratorsOfTheMerchant() throws Exception {
         String bookingId = confirmed(agent, "cust-1");
         request(agent, bookingId, TOTAL, null);
@@ -220,8 +237,9 @@ class ApiV1CancellationIntegrationTest extends ApiV1IntegrationTestSupport {
         assertProblem(onScreen(otherTenant, "ADMIN", HttpMethod.POST, approve, null), 404, "BOOKING_NOT_FOUND");
         assertProblem(onScreen(otherTenant, "ADMIN", HttpMethod.POST, reject, Map.of("reason", "거절")), 404, "BOOKING_NOT_FOUND");
 
-        assertInvalid(onScreen(HttpMethod.GET, "", null), "cancellationStatus");
         assertInvalid(onScreen(HttpMethod.GET, "?cancellationStatus=DONE", null), "cancellationStatus");
+        assertInvalid(onScreen(HttpMethod.GET, "?status=PAID", null), "status");
+        assertInvalid(onScreen(HttpMethod.GET, "?slotId=no+spaces", null), "slotId");
         assertInvalid(onScreen(HttpMethod.GET, list + "&cursor=x", null), "cursor");
         assertInvalid(onScreen(HttpMethod.POST, reject, Map.of("reason", " ")), "reason");
         assertEquals("AWAITING_APPROVAL", cancellation(get("/bookings/" + bookingId, agent)).get("status"));

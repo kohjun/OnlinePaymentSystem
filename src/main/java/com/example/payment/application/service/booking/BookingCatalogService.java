@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -80,6 +81,40 @@ public class BookingCatalogService {
         return new Registration<>(SlotView.of(row, Instant.now()), existing == null);
     }
 
+    /**
+     * 사람이 화면에서 고친 내용을 저장한다. 화면에 내용을 띄운 뒤에 다른 사람이나 사업자의 서버가 바꿨으면, 그 변경을
+     * 모르고 덮어쓰지 않도록 거절한다.
+     *
+     * @param seen 고치기 전에 본 {@code updatedAt}. 새로 등록할 때는 null
+     * @throws EditConflictException 저장된 내용이 {@code seen}의 내용이 아니다
+     */
+    @Transactional
+    public BookableOffering editOffering(String tenantId, String offeringId, OfferingDefinition definition, Instant seen) {
+        offerings.lockRegistration("offering:" + tenantId + "/" + offeringId);
+        requireUnchanged(offerings.findByTenantIdAndOfferingId(tenantId, offeringId)
+                .map(BookableOffering::getUpdatedAt), seen);
+        return putOffering(tenantId, offeringId, definition).value();
+    }
+
+    /** {@link #editOffering}처럼 저장한다. */
+    @Transactional
+    public SlotView editSlot(String tenantId, String slotId, SlotDefinition definition, Instant seen) {
+        offerings.lockRegistration("slot:" + tenantId + "/" + slotId);
+        requireUnchanged(slots.findForUpdate(tenantId, slotId).map(BookableSlot::getUpdatedAt), seen);
+        return putSlot(tenantId, slotId, definition).value();
+    }
+
+    private void requireUnchanged(Optional<Instant> updatedAt, Instant seen) {
+        if (!updatedAt.equals(Optional.ofNullable(seen))) {
+            throw new EditConflictException();
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public List<BookableOffering> offerings(String tenantId) {
+        return offerings.findByTenantIdOrderByTitleAscOfferingIdAsc(tenantId);
+    }
+
     @Transactional(readOnly = true)
     public SlotView slot(String tenantId, String slotId) {
         return slots.findRow(tenantId, slotId)
@@ -94,8 +129,26 @@ public class BookingCatalogService {
         List<SlotRow> rows = slots.findBookable(tenantId, now, after.time(), after.id(), query.to(),
                 query.offeringId() != null ? query.offeringId() : "", titlePattern(query.title()),
                 query.minAvailable(), Limit.of(query.limit() + 1));
-        boolean hasNext = rows.size() > query.limit();
-        List<SlotView> items = rows.stream().limit(query.limit()).map(row -> SlotView.of(row, now)).toList();
+        return page(rows, query.limit(), now);
+    }
+
+    /**
+     * 등록한 시간을 예약할 수 있는지와 관계없이 모두 읽는다.
+     *
+     * @param offeringId 없으면 모든 예약 상품
+     * @param after      첫 페이지면 조회 시작 시각과 빈 문자열
+     */
+    @Transactional(readOnly = true)
+    public SlotPage registeredSlots(String tenantId, String offeringId, PageCursor after, int limit) {
+        List<SlotRow> rows = slots.findRegistered(tenantId, after.time(), after.id(),
+                offeringId != null ? offeringId : "", Limit.of(limit + 1));
+        return page(rows, limit, Instant.now());
+    }
+
+    /** @param rows 다음 페이지가 있는지 알 수 있게 하나 더 읽은 결과 */
+    private SlotPage page(List<SlotRow> rows, int limit, Instant now) {
+        boolean hasNext = rows.size() > limit;
+        List<SlotView> items = rows.stream().limit(limit).map(row -> SlotView.of(row, now)).toList();
         SlotView last = hasNext ? items.get(items.size() - 1) : null;
         return new SlotPage(items, last != null ? new PageCursor(last.startsAt(), last.slotId()) : null);
     }
@@ -114,7 +167,7 @@ public class BookingCatalogService {
         apply(definition, slot);
         slot = slots.saveAndFlush(slot);
         resources.changeCapacity(stockKey(productId), definition.capacity(), 0, 0);
-        return new SlotRow(slot, offering.getTitle(), price, definition.capacity());
+        return new SlotRow(slot, offering.getTitle(), price, definition.capacity(), definition.capacity());
     }
 
     private SlotRow replace(BookableSlot slot, BookableOffering offering, SlotDefinition definition) {
@@ -143,7 +196,7 @@ public class BookingCatalogService {
         apply(definition, slot);
         slots.saveAndFlush(slot);
         changeRedisCapacity(productId, definition.capacity(), taken, inventory.getReservedQuantity(), capacityChanged);
-        return new SlotRow(slot, offering.getTitle(), price, available);
+        return new SlotRow(slot, offering.getTitle(), price, definition.capacity(), available);
     }
 
     private void apply(SlotDefinition definition, BookableSlot slot) {
