@@ -343,13 +343,15 @@ class ApiV1McpIntegrationTest extends ApiV1IntegrationTestSupport {
     /** 공식 SDK의 이전 규격 서버는 이런 요청에 호출 스택과 내부 클래스 이름을 답한다. */
     @Test
     void malformedRequestsOnTheEarlierProtocolRevealNothingInternal() {
-        String call = json(Map.of("jsonrpc", "2.0", "id", 7, "method", "tools/call", "params",
-                Map.of("name", "get_booking", "arguments", "{\"bookingId\":\"1\"}")));
-        for (String malformed : List.of(call, json(Map.of("jsonrpc", "2.0", "id", 7, "method", "tools/call")))) {
-            ResponseEntity<Map> response = sendEarlier(Map.of(), malformed);
+        for (Map<String, Object> malformed : List.<Map<String, Object>>of(
+                Map.of("method", "tools/call", "params", Map.of("name", "get_booking", "arguments", "{\"bookingId\":\"1\"}")),
+                Map.of("method", "tools/call"),
+                Map.of("method", "initialize", "params", Map.of("protocolVersion", "2025-11-25", "clientInfo", "my-agent")),
+                Map.of("method", "initialize"))) {
+            ResponseEntity<Map> response = sendEarlier(Map.of(), json(with(with(malformed, "jsonrpc", "2.0"), "id", 7)));
             assertEquals(200, response.getStatusCode().value());
-            assertEquals(Map.of("jsonrpc", "2.0", "id", 7, "error",
-                    Map.of("code", -32602, "message", "Malformed params for tools/call")), response.getBody());
+            assertEquals(Map.of("jsonrpc", "2.0", "id", 7, "error", Map.of("code", -32602,
+                    "message", "Malformed params for " + malformed.get("method"))), response.getBody());
         }
         Map<ResponseEntity<Map>, Integer> refused = Map.of(
                 sendEarlier(Map.of("Accept", "*/*"), listTools()), 400,

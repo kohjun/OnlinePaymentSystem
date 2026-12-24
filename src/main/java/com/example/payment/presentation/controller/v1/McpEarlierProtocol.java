@@ -68,7 +68,10 @@ final class McpEarlierProtocol {
         return CallToolResult.builder().addTextContent(result.json()).isError(result.failed()).build();
     }
 
-    /** SDK는 규격에 맞지 않는 params에 예외를 던져 500으로 답한다. 새 규격처럼 어느 요청이 틀렸는지 알린다. */
+    /**
+     * SDK는 params가 규격과 다르면 예외의 내용을 그대로 답한다. 새 규격처럼 어느 요청이 틀렸는지만 알린다. 도구는 실패를 결과로
+     * 돌려주므로 여기까지 오는 내부 오류는 params를 읽지 못한 것뿐이다.
+     */
     private record CheckedTransport(HttpServletStatelessServerTransport servlet) implements McpStatelessServerTransport {
 
         @Override
@@ -76,12 +79,12 @@ final class McpEarlierProtocol {
             servlet.setMcpHandler(new McpStatelessServerHandler() {
                 @Override
                 public Mono<JSONRPCResponse> handleRequest(McpTransportContext context, JSONRPCRequest request) {
-                    try {
-                        return server.handleRequest(context, request);
-                    } catch (RuntimeException malformed) {
-                        return Mono.just(JSONRPCResponse.error(request.id(),
-                                new JSONRPCError(ErrorCodes.INVALID_PARAMS, "Malformed params for " + request.method())));
-                    }
+                    JSONRPCResponse malformed = JSONRPCResponse.error(request.id(),
+                            new JSONRPCError(ErrorCodes.INVALID_PARAMS, "Malformed params for " + request.method()));
+                    return Mono.defer(() -> server.handleRequest(context, request))
+                            .map(response -> response.error() != null
+                                    && response.error().code() == ErrorCodes.INTERNAL_ERROR ? malformed : response)
+                            .onErrorReturn(malformed);
                 }
 
                 @Override
