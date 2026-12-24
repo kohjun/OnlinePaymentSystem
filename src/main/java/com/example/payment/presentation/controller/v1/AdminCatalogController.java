@@ -129,7 +129,7 @@ class AdminCatalogController {
     }
 
     private String tenant() {
-        authorizationGuard.requireAdmin();
+        authorizationGuard.requireBookingManager();
         return TenantContext.getTenantId();
     }
 }

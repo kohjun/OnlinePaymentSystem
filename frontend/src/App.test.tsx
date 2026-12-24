@@ -130,6 +130,16 @@ describe('App booking administration', () => {
     expect(await screen.findByText('승인을 기다리는 취소 요청이 없습니다')).toBeInTheDocument();
   });
 
+  it('offers a booking manager the booking screen without the marketplace operations', async () => {
+    vi.mocked(api.me).mockResolvedValue({ userId: 'U-1', customerId: 'C-1', roles: ['BOOKING_MANAGER'] } as never);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '예약 관리, 승인할 취소 2건' }));
+
+    expect(await screen.findByRole('heading', { name: '예약 관리' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /운영 관리/ })).not.toBeInTheDocument();
+  });
+
   it('does not offer it to or ask about it for other members', async () => {
     vi.mocked(api.me).mockResolvedValue({ userId: 'U-1', customerId: 'C-1', roles: ['CUSTOMER'] } as never);
     render(<App />);

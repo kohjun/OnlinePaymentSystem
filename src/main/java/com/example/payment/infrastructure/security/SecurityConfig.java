@@ -179,6 +179,9 @@ public class SecurityConfig {
                                 "/api/marketplace/events/*/raffle/stream",
                                 "/api/marketplace/events/*/auction/status",
                                 "/api/marketplace/events/*/auction/stream").permitAll()
+                        // "예약 관리" 화면. 예약만 맡는 사업자 계정은 관리자 주소 가운데 여기만 쓴다.
+                        .requestMatchers("/api/admin/bookings/**", "/api/admin/offerings/**", "/api/admin/slots/**", "/api/admin/api-keys/**")
+                                .hasAnyRole("ADMIN", "BOOKING_MANAGER")
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/system/inventory/reconcile").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/queue/clear").hasRole("ADMIN")

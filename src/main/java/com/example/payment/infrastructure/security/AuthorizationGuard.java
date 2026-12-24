@@ -10,12 +10,14 @@ import com.example.payment.domain.repository.OrderRecordRepository;
 import com.example.payment.domain.repository.PaymentRecordRepository;
 import com.example.payment.domain.repository.SellerProfileRepository;
 import com.example.payment.domain.repository.TossPaymentIntentRepository;
+import com.example.payment.infrastructure.tenancy.TenantContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -43,6 +45,33 @@ public class AuthorizationGuard {
             securityAuditService.recordDenied("ADMIN_ACCESS", "ADMIN", "*", "Admin role is required.");
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Admin role is required.");
         }
+    }
+
+    /**
+     * "예약 관리" 화면. 관리자가 아니면 토큰에 적힌 고객사의 예약만 다룬다.
+     * 요청 헤더로 고객사를 고를 수 있는 배포 설정에서도 다른 고객사로 넘어가지 못한다.
+     */
+    public void requireBookingManager() {
+        requireAuthenticated();
+        Authentication authentication = authentication();
+        if (isAdmin(authentication)) {
+            return;
+        }
+        if (authentication.getAuthorities().stream()
+                .noneMatch(authority -> "ROLE_BOOKING_MANAGER".equals(authority.getAuthority()))) {
+            throw bookingManagementDenied("Booking manager role is required.");
+        }
+        if (authentication.getPrincipal() instanceof Jwt) {
+            Object tenantId = detailsClaim(authentication, JwtTenantAuthorizationFilter.TENANT_CLAIMS);
+            if (tenantId == null || !tenantId.toString().trim().equals(TenantContext.getTenantId())) {
+                throw bookingManagementDenied("Tenant ownership mismatch.");
+            }
+        }
+    }
+
+    private ResponseStatusException bookingManagementDenied(String reason) {
+        securityAuditService.recordDenied("BOOKING_MANAGEMENT_ACCESS", "TENANT", TenantContext.getTenantId(), reason);
+        return new ResponseStatusException(HttpStatus.FORBIDDEN, reason);
     }
 
     public void requireCustomerAccess(String customerId) {
@@ -219,7 +248,7 @@ public class AuthorizationGuard {
     }
 
     private Object detailsClaim(Authentication authentication, String... names) {
-        if (authentication.getPrincipal() instanceof org.springframework.security.oauth2.jwt.Jwt jwt) {
+        if (authentication.getPrincipal() instanceof Jwt jwt) {
             for (String name : names) {
                 Object value = jwt.getClaims().get(name);
                 if (value != null && !value.toString().isBlank()) {

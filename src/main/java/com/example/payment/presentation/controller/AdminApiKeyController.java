@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** v1 API 키 관리. 키의 고객사는 관리자가 요청한 고객사이며, 다른 고객사의 키는 보이지 않는다. */
+/** v1 API 키 관리. 키의 고객사는 로그인한 사람이 다루는 고객사이며, 다른 고객사의 키는 보이지 않는다. */
 @RestController
 @RequestMapping("/api/admin/api-keys")
 @RequiredArgsConstructor
@@ -35,7 +35,7 @@ public class AdminApiKeyController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiKeyResponse issue(@Valid @RequestBody IssueApiKeyRequest request) {
-        authorizationGuard.requireAdmin();
+        authorizationGuard.requireBookingManager();
         IssuedApiKey issued = apiKeys.issue(TenantContext.getTenantId(), request.name().trim(), request.kind(),
                 scopes(request.scopes()), request.expiresAt() != null ? request.expiresAt().toInstant() : null, actor());
         return ApiKeyResponse.of(issued.apiKey(), issued.secret());
@@ -43,13 +43,13 @@ public class AdminApiKeyController {
 
     @GetMapping
     public List<ApiKeyResponse> list() {
-        authorizationGuard.requireAdmin();
+        authorizationGuard.requireBookingManager();
         return apiKeys.list(TenantContext.getTenantId()).stream().map(ApiKeyResponse::of).toList();
     }
 
     @PostMapping("/{apiKeyId}/revoke")
     public ApiKeyResponse revoke(@PathVariable String apiKeyId) {
-        authorizationGuard.requireAdmin();
+        authorizationGuard.requireBookingManager();
         return apiKeys.revoke(TenantContext.getTenantId(), apiKeyId, actor())
                 .map(ApiKeyResponse::of)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "API 키를 찾을 수 없습니다."));

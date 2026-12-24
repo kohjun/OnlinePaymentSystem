@@ -14,6 +14,8 @@ import java.io.IOException;
 
 public class JwtTenantAuthorizationFilter extends OncePerRequestFilter {
 
+    static final String[] TENANT_CLAIMS = {"tenantId", "tenant_id", "tid"};
+
     private final boolean enabled;
     private final boolean requireTenantClaim;
     private final boolean requirePartnerClaim;
@@ -41,7 +43,7 @@ public class JwtTenantAuthorizationFilter extends OncePerRequestFilter {
             return;
         }
 
-        String tokenTenantId = firstText(jwt, "tenantId", "tenant_id", "tid");
+        String tokenTenantId = firstText(jwt, TENANT_CLAIMS);
         String tokenPartnerId = firstText(jwt, "partnerId", "partner_id", "pid", "merchant_id");
         if (requireTenantClaim && tokenTenantId == null) {
             writeForbidden(response, "Authenticated token is missing the tenant claim.");
