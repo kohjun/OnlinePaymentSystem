@@ -13,6 +13,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -26,6 +28,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -85,11 +89,6 @@ class ApiV1McpIntegrationTest extends ApiV1IntegrationTestSupport {
 
     @Test
     void agentGoesFromSearchToConfirmationAndRepeatedCallsKeepOneBooking() throws Exception {
-        var client = client(agent);
-        assertEquals(List.of(CURRENT), client.discover().supportedVersions());
-        assertEquals(List.of("search_slots", "create_booking", "create_checkout_link", "get_booking", "release_booking",
-                "request_cancellation"), client.listTools().list().tools().stream().map(tool -> tool.name()).toList());
-
         Map<String, Object> found = ok(call(agent, "search_slots", Map.of("query", "도자기", "partySize", 2)));
         assertEquals(get("/slots?q=도자기&minAvailable=2", server).getBody(), found);
         Map<?, ?> slot = (Map<?, ?>) ((List<?>) found.get("items")).get(0);
@@ -111,6 +110,10 @@ class ApiV1McpIntegrationTest extends ApiV1IntegrationTestSupport {
         payOnPage(awaiting);
         Map<String, Object> confirmed = awaitPaymentEnd(agent, bookingId, "CONFIRMED");
         assertEquals(confirmed, ok(call(agent, "get_booking", Map.of("bookingId", bookingId))));
+        // 확정된 뒤의 같은 요청은 되풀이가 아니라 또 하나의 예약이다.
+        String another = (String) ok(call(agent, "create_booking", hold("cust-1", 2, TOTAL))).get("bookingId");
+        assertNotEquals(bookingId, another);
+        ok(call(agent, "release_booking", Map.of("bookingId", another)));
 
         Map<String, Object> cancel = Map.of("bookingId", bookingId, "expectedRefundAmount", TOTAL, "reason", "일정 변경");
         Map<String, Object> requested = ok(call(agent, "request_cancellation", cancel));
@@ -122,15 +125,49 @@ class ApiV1McpIntegrationTest extends ApiV1IntegrationTestSupport {
         call(HttpMethod.POST, "/bookings/" + bookingId + "/cancellation/approve", server, null);
         assertEquals("CANCELLED", ok(call(agent, "get_booking", Map.of("bookingId", bookingId))).get("status"));
         assertEquals(1, FullCommerceTestcontainersSupport.TOSS_CANCEL_CALLS.get());
-        assertEquals(1, bookingCount());
         assertStock(SLOT, 10, 10, 0);
+    }
+
+    @Test
+    void noKeyCanStartARefundThroughTheTools() throws Exception {
+        String bookingId = (String) ok(call(server, "create_booking", hold("cust-1", 2, TOTAL))).get("bookingId");
+        payOnPage(ok(call(server, "create_checkout_link", Map.of("bookingId", bookingId))));
+        awaitPaymentEnd(server, bookingId, "CONFIRMED");
+        Map<String, Object> cancel = Map.of("bookingId", bookingId, "expectedRefundAmount", TOTAL);
+
+        // 승인할 수 있는 키라도 기한이 지나면 도구로는 취소를 요청하지 못한다.
+        jdbc.update("update bookings set refundable_until = now() - interval '1 second' where booking_id = ?", bookingId);
+        assertProblem(call(server, "request_cancellation", cancel), "CANCELLATION_WINDOW_CLOSED");
+        jdbc.update("update bookings set refundable_until = now() + interval '1 day' where booking_id = ?", bookingId);
+
+        Map<String, Object> requested = ok(call(server, "request_cancellation", cancel));
+        assertEquals("AWAITING_APPROVAL", ((Map<?, ?>) requested.get("cancellation")).get("status"));
+        assertEquals(requested, ok(call(server, "request_cancellation", cancel)));
+        assertEquals("CONFIRMED", requested.get("status"));
+        assertEquals(0, FullCommerceTestcontainersSupport.TOSS_CANCEL_CALLS.get());
+    }
+
+    @Test
+    void clientsReceiveTheDocumentedToolsAndInstructions() throws Exception {
+        List<Map<String, Object>> documented = (List<Map<String, Object>>) parsed(
+                Files.readString(Path.of("docs/api/v1/mcp-tools.json"))).get("tools");
+        documented.forEach(tool -> tool.remove("_meta"));
+        var client = client(agent);
+
+        assertEquals(List.of(CURRENT), client.discover().supportedVersions());
+        assertEquals(documented, parsed(json(client.listTools().list())).get("tools"));
+        String instructions = client.discover().instructions();
+        assertTrue(instructions.contains("search_slots, create_booking, create_checkout_link, then get_booking"));
+        try (McpSyncClient earlier = earlierClient(agent)) {
+            assertEquals(instructions, earlier.initialize().instructions());
+            assertEquals(documented, parsed(json(earlier.listTools())).get("tools"));
+        }
     }
 
     @Test
     void clientsOnTheEarlierProtocolGetTheSameToolsAndResults() {
         try (McpSyncClient client = earlierClient(agent)) {
             assertEquals("2025-11-25", client.initialize().protocolVersion());
-            assertEquals(json(client(agent).listTools().list().tools()), json(client.listTools().tools()));
 
             assertEquals(ok(call(agent, "search_slots", Map.of())), ok(call(client, "search_slots", Map.of())));
             Map<String, Object> held = ok(call(client, "create_booking", hold("cust-1", 2, TOTAL)));
@@ -180,6 +217,15 @@ class ApiV1McpIntegrationTest extends ApiV1IntegrationTestSupport {
         // REST는 그대로 오류로 답한다.
         assertProblem(book(agent, booking("cust-1", 2)), 409, "DUPLICATE_ACTIVE_BOOKING");
         assertEquals(1, bookingCount());
+    }
+
+    @Test
+    void repeatingWithALongerHoldDoesNotExtendIt() {
+        Map<String, Object> held = ok(call(agent, "create_booking", with(hold("cust-1", 2, TOTAL), "holdMinutes", 5)));
+        OffsetDateTime expiresAt = OffsetDateTime.parse((String) held.get("expiresAt"));
+        assertFalse(expiresAt.isAfter(OffsetDateTime.now().plusMinutes(5)));
+
+        assertEquals(held, ok(call(agent, "create_booking", with(hold("cust-1", 2, TOTAL), "holdMinutes", 30))));
     }
 
     @Test
@@ -280,6 +326,45 @@ class ApiV1McpIntegrationTest extends ApiV1IntegrationTestSupport {
         assertEquals(-32602, ((Map<?, ?>) unknown.getBody().get("error")).get("code"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"2025-03-26", "2025-06-18", "2025-11-25"})
+    void earlierVersionsAreAcceptedAsAsked(String version) {
+        ResponseEntity<Map> response = sendEarlier(Map.of(), json(Map.of("jsonrpc", "2.0", "id", 1, "method", "initialize",
+                "params", Map.of("protocolVersion", version, "capabilities", Map.of(),
+                        "clientInfo", Map.of("name", "test", "version", "1")))));
+
+        assertEquals(version, ((Map<?, ?>) response.getBody().get("result")).get("protocolVersion"));
+        assertEquals(202, sendEarlier(Map.of("MCP-Protocol-Version", version),
+                json(Map.of("jsonrpc", "2.0", "method", "notifications/initialized"))).getStatusCode().value());
+        assertEquals(6, ((List<?>) ((Map<?, ?>) sendEarlier(Map.of("MCP-Protocol-Version", version),
+                json(Map.of("jsonrpc", "2.0", "id", 2, "method", "tools/list"))).getBody().get("result")).get("tools")).size());
+    }
+
+    /** 공식 SDK의 이전 규격 서버는 이런 요청에 호출 스택과 내부 클래스 이름을 답한다. */
+    @Test
+    void malformedRequestsOnTheEarlierProtocolRevealNothingInternal() {
+        String call = json(Map.of("jsonrpc", "2.0", "id", 7, "method", "tools/call", "params",
+                Map.of("name", "get_booking", "arguments", "{\"bookingId\":\"1\"}")));
+        for (String malformed : List.of(call, json(Map.of("jsonrpc", "2.0", "id", 7, "method", "tools/call")))) {
+            ResponseEntity<Map> response = sendEarlier(Map.of(), malformed);
+            assertEquals(200, response.getStatusCode().value());
+            assertEquals(Map.of("jsonrpc", "2.0", "id", 7, "error",
+                    Map.of("code", -32602, "message", "Malformed params for tools/call")), response.getBody());
+        }
+        Map<ResponseEntity<Map>, Integer> refused = Map.of(
+                sendEarlier(Map.of("Accept", "*/*"), listTools()), 400,
+                sendEarlier(Map.of("Content-Type", "text/plain"), listTools()), 415,
+                sendEarlier(Map.of(), "{\"bookingId\":\"1\"}"), 400,
+                sendEarlier(Map.of(), "[" + listTools() + "]"), 400,
+                sendEarlier(Map.of(), "{"), 400);
+        refused.forEach((response, status) -> {
+            assertEquals(status, response.getStatusCode().value());
+            assertEquals(Set.of("jsonrpc", "id", "error"), response.getBody().keySet());
+            assertEquals(Set.of("code", "message"), ((Map<?, ?>) response.getBody().get("error")).keySet());
+            assertFalse(json(response.getBody()).contains("bookingId"));
+        });
+    }
+
     private void payOnPage(Map<String, Object> awaiting) {
         String page = java.net.URI.create((String) ((Map<?, ?>) awaiting.get("checkout")).get("url")).getPath();
         String orderId = (String) ((Map<?, ?>) enterContact(page).getBody().get("payment")).get("orderId");
@@ -343,6 +428,15 @@ class ApiV1McpIntegrationTest extends ApiV1IntegrationTestSupport {
         headers.setAccept(List.of(MediaType.APPLICATION_JSON, MediaType.TEXT_EVENT_STREAM));
         headers.set("MCP-Protocol-Version", CURRENT);
         headers.set("Mcp-Method", "tools/list");
+        changed.forEach(headers::set);
+        return rest.exchange("/mcp", HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
+    }
+
+    /** 새 규격의 헤더가 없는 요청. */
+    private ResponseEntity<Map> sendEarlier(Map<String, String> changed, String body) {
+        HttpHeaders headers = headers(agent);
+        headers.setAccept(List.of(MediaType.APPLICATION_JSON, MediaType.TEXT_EVENT_STREAM));
+        headers.setContentType(MediaType.APPLICATION_JSON);
         changed.forEach(headers::set);
         return rest.exchange("/mcp", HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
     }

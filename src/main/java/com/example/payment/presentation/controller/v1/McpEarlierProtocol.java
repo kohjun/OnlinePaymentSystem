@@ -1,14 +1,31 @@
 package com.example.payment.presentation.controller.v1;
 
+import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.json.McpJsonDefaults;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
+import io.modelcontextprotocol.server.McpStatelessServerHandler;
 import io.modelcontextprotocol.server.McpStatelessServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.server.transport.DefaultServerTransportSecurityValidator;
 import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport;
+import io.modelcontextprotocol.spec.McpError;
+import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
+import io.modelcontextprotocol.spec.McpSchema.ErrorCodes;
+import io.modelcontextprotocol.spec.McpSchema.JSONRPCNotification;
+import io.modelcontextprotocol.spec.McpSchema.JSONRPCRequest;
+import io.modelcontextprotocol.spec.McpSchema.JSONRPCResponse;
+import io.modelcontextprotocol.spec.McpSchema.JSONRPCResponse.JSONRPCError;
 import io.modelcontextprotocol.spec.McpSchema.ServerCapabilities;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
+import io.modelcontextprotocol.spec.McpStatelessServerTransport;
 import jakarta.servlet.http.HttpServlet;
+import reactor.core.publisher.Mono;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.databind.SerializationContext;
+import tools.jackson.databind.ValueSerializer;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.module.SimpleModule;
 
 import java.util.List;
 
@@ -21,11 +38,13 @@ final class McpEarlierProtocol {
     static HttpServlet serve(McpTools tools) {
         HttpServletStatelessServerTransport transport = HttpServletStatelessServerTransport.builder()
                 .messageEndpoint(McpController.PATH)
+                .jsonMapper(new JacksonMcpJsonMapper(JsonMapper.builder().addModule(
+                        new SimpleModule().addSerializer(McpError.class, new TransportErrorSerializer())).build()))
                 .maxRequestSize(McpController.MAX_REQUEST_BYTES)
                 // 키를 브라우저에 두지 않으므로 Origin이 있는 요청은 받지 않는다. 새 규격 서버는 이것이 기본값이다.
                 .httpHeaderValidator(DefaultServerTransportSecurityValidator.builder().build())
                 .build();
-        McpServer.sync(transport)
+        McpServer.sync(new CheckedTransport(transport))
                 .serverInfo(McpController.SERVER_NAME, McpController.SERVER_VERSION)
                 .instructions(McpController.INSTRUCTIONS)
                 .capabilities(ServerCapabilities.builder().tools(false).build())
@@ -47,5 +66,49 @@ final class McpEarlierProtocol {
 
     private static CallToolResult result(McpTools.Result result) {
         return CallToolResult.builder().addTextContent(result.json()).isError(result.failed()).build();
+    }
+
+    /** SDK는 규격에 맞지 않는 params에 예외를 던져 500으로 답한다. 새 규격처럼 어느 요청이 틀렸는지 알린다. */
+    private record CheckedTransport(HttpServletStatelessServerTransport servlet) implements McpStatelessServerTransport {
+
+        @Override
+        public void setMcpHandler(McpStatelessServerHandler server) {
+            servlet.setMcpHandler(new McpStatelessServerHandler() {
+                @Override
+                public Mono<JSONRPCResponse> handleRequest(McpTransportContext context, JSONRPCRequest request) {
+                    try {
+                        return server.handleRequest(context, request);
+                    } catch (RuntimeException malformed) {
+                        return Mono.just(JSONRPCResponse.error(request.id(),
+                                new JSONRPCError(ErrorCodes.INVALID_PARAMS, "Malformed params for " + request.method())));
+                    }
+                }
+
+                @Override
+                public Mono<Void> handleNotification(McpTransportContext context, JSONRPCNotification notification) {
+                    return server.handleNotification(context, notification);
+                }
+            });
+        }
+
+        @Override
+        public Mono<Void> closeGracefully() {
+            return servlet.closeGracefully();
+        }
+    }
+
+    /** SDK는 요청을 읽기 전에 난 오류를 예외 객체째로 내보내 호출 스택까지 보인다. JSON-RPC 오류만 남긴다. */
+    private static final class TransportErrorSerializer extends ValueSerializer<McpError> {
+
+        @Override
+        public void serialize(McpError failure, JsonGenerator json, SerializationContext context) {
+            JSONRPCError error = failure.getJsonRpcError();
+            json.writeStartObject();
+            json.writeStringProperty("jsonrpc", McpSchema.JSONRPC_VERSION);
+            json.writeNullProperty("id");
+            json.writePOJOProperty("error", error.code() == ErrorCodes.INTERNAL_ERROR
+                    ? new JSONRPCError(ErrorCodes.INTERNAL_ERROR, "Internal error") : error);
+            json.writeEndObject();
+        }
     }
 }

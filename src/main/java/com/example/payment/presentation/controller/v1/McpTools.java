@@ -2,6 +2,7 @@ package com.example.payment.presentation.controller.v1;
 
 import com.example.payment.application.service.booking.ApiErrorCode;
 import com.example.payment.application.service.booking.ApiProblemException;
+import com.example.payment.application.service.booking.BookingCaller;
 import com.example.payment.application.service.booking.BookingCancellationService;
 import com.example.payment.application.service.booking.BookingCatalogService;
 import com.example.payment.application.service.booking.BookingService;
@@ -23,8 +24,8 @@ import java.util.Map;
 import java.util.function.BiFunction;
 
 /**
- * MCP 도구 여섯 개. REST와 같은 서비스, 입력 검사, 응답 구조를 쓴다. MCP에만 있는 업무 규칙은 create_booking을
- * 되풀이하면 진행 중인 예약을 돌려주는 것뿐이다.
+ * MCP 도구 여섯 개. REST와 같은 서비스, 입력 검사, 응답 구조를 쓴다. MCP에만 있는 업무 규칙은 둘이다. create_booking을
+ * 되풀이하면 진행 중인 예약을 돌려주고, request_cancellation은 어떤 키로도 승인을 기다린다.
  */
 @Component
 class McpTools {
@@ -130,21 +131,21 @@ class McpTools {
                 errors.required("customerReference", input.customerReference()));
         errors.range("expectedTotalAmount", errors.required("expectedTotalAmount", input.expectedTotalAmount()),
                 0, Long.MAX_VALUE);
-        return respond(key, bookings.createOrResume(BookingController.caller(key),
+        return respond(key, bookings.createOrResume(caller(key),
                 CreateBookingInput.request(errors, input.slotId(), input.quantity(), input.unitIds(),
                         input.customerReference(), input.expectedTotalAmount(), input.holdMinutes())));
     }
 
     private BookingResponse createCheckoutLink(ApiKeyPrincipal key, BookingId input) {
-        return respond(key, bookings.createCheckout(BookingController.caller(key), valid(input.bookingId())));
+        return respond(key, bookings.createCheckout(caller(key), valid(input.bookingId())));
     }
 
     private BookingResponse getBooking(ApiKeyPrincipal key, BookingId input) {
-        return respond(key, bookings.get(BookingController.caller(key), valid(input.bookingId())));
+        return respond(key, bookings.get(caller(key), valid(input.bookingId())));
     }
 
     private BookingResponse releaseBooking(ApiKeyPrincipal key, BookingId input) {
-        return respond(key, bookings.release(BookingController.caller(key), valid(input.bookingId())));
+        return respond(key, bookings.release(caller(key), valid(input.bookingId())));
     }
 
     private BookingResponse requestCancellation(ApiKeyPrincipal key, RequestCancellation input) {
@@ -154,8 +155,13 @@ class McpTools {
                 0, Long.MAX_VALUE);
         errors.nonBlankText("reason", input.reason(), CancellationInput.MAX_REASON_LENGTH);
         errors.throwIfAny();
-        return respond(key, cancellations.request(BookingController.caller(key), input.bookingId(),
+        return respond(key, cancellations.request(caller(key), input.bookingId(),
                 input.expectedRefundAmount(), input.reason()));
+    }
+
+    /** MCP는 에이전트가 쓰는 통로다. 승인할 수 있는 키를 연결해도 취소는 요청까지만 하고 돈을 움직이지 않는다. */
+    private static BookingCaller caller(ApiKeyPrincipal key) {
+        return BookingController.caller(key).withoutApproval();
     }
 
     private String valid(String bookingId) {

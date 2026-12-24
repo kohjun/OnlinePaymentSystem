@@ -26,7 +26,8 @@ class McpController {
     static final String SERVER_VERSION = "1.0.0";
     static final String INSTRUCTIONS = """
             Books time slots sold by one merchant. The usual order is search_slots, create_booking, \
-            create_checkout_link, then get_booking until status is CONFIRMED. All amounts are in KRW. \
+            create_checkout_link, then get_booking while the payment is pending. Only status CONFIRMED means booked; \
+            for any other status follow nextAction. All amounts are in KRW. \
             A failed call returns a problem object: decide by its code, and repeat the same call only when \
             retryable is true.""";
     /** 도구의 인자는 길어야 몇 KB다. */
@@ -35,8 +36,8 @@ class McpController {
     /** 입력은 {@link McpTools}가 REST와 같은 규칙으로 검사하고 Problem으로 답한다. */
     static final JsonSchemaValidator CHECKED_BY_TOOLS = (schema, content) -> ValidationResponse.asValid(null);
 
-    private static final Set<String> EARLIER_VERSIONS = Set.of(ProtocolVersions.MCP_2024_11_05,
-            ProtocolVersions.MCP_2025_03_26, ProtocolVersions.MCP_2025_06_18, ProtocolVersions.MCP_2025_11_25);
+    private static final Set<String> EARLIER_VERSIONS = Set.of(ProtocolVersions.MCP_2025_03_26,
+            ProtocolVersions.MCP_2025_06_18, ProtocolVersions.MCP_2025_11_25);
 
     private final HttpServlet current;
     private final HttpServlet earlier;

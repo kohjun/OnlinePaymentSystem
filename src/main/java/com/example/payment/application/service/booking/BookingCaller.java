@@ -10,6 +10,10 @@ import com.example.payment.domain.model.booking.Booking;
  */
 public record BookingCaller(String tenantId, String apiKeyId, boolean ownBookingsOnly, boolean approvesCancellations) {
 
+    public BookingCaller withoutApproval() {
+        return new BookingCaller(tenantId, apiKeyId, ownBookingsOnly, false);
+    }
+
     boolean canSee(Booking booking) {
         return booking.getTenantId().equals(tenantId)
                 && (!ownBookingsOnly || booking.getApiKeyId().equals(apiKeyId));

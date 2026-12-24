@@ -42,7 +42,9 @@ public class BookingService {
      * 멱등키가 없는 MCP의 예약. 이 고객이 같은 수량과 금액으로 이미 진행 중인 예약이 있으면 새로 만들지 않고 그 예약을 돌려준다.
      */
     public BookingView createOrResume(BookingCaller caller, BookingRequest request) {
-        return hold(caller, null, request).booking();
+        BookingView booking = hold(caller, null, request).booking();
+        // 찾는 사이에 기한이 지났으면 그 선점을 풀고 새로 잡는다.
+        return booking.status() == BookingStatus.EXPIRED ? hold(caller, null, request).booking() : booking;
     }
 
     private CreatedBooking hold(BookingCaller caller, String idempotencyKey, BookingRequest request) {
