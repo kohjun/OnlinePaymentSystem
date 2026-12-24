@@ -1,0 +1,32 @@
+.pay-page { min-height: 100vh; padding: 28px 16px 56px; word-break: keep-all; }
+.pay-brand { margin-bottom: 20px; text-align: center; font-size: 15px; font-weight: 800; letter-spacing: .04em; }
+.pay-card { width: min(460px, 100%); padding: 28px 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.pay-card h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; }
+.pay-card [role="status"] p { margin: 10px 0 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+.pay-spinner { display: block; width: 26px; height: 26px; margin-bottom: 16px; border: 3px solid var(--sand-deep); border-top-color: var(--accent); border-radius: 50%; }
+.pay-card > .primary-button { margin-top: 20px; }
+
+.pay-summary { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--line); }
+.pay-summary h2 { margin: 0 0 14px; font-size: 17px; line-height: 1.4; overflow-wrap: anywhere; }
+.pay-summary dl { display: grid; gap: 9px; margin: 0; font-size: 14px; }
+.pay-summary dl > div { display: flex; justify-content: space-between; gap: 20px; }
+.pay-summary dt { flex: 0 0 auto; color: var(--muted); }
+.pay-summary dd { margin: 0; text-align: right; }
+.pay-summary .pay-total { align-items: baseline; margin-top: 5px; padding-top: 14px; border-top: 1px solid var(--line); }
+.pay-total dd { font-size: 20px; font-weight: 700; }
+
+.pay-notice { margin: 20px 0 0; padding: 12px 14px; border: 1px solid #e3cf9f; border-radius: 5px; background: #fbf3e3; color: #6f4d14; font-size: 14px; line-height: 1.55; }
+
+.pay-form { display: grid; gap: 16px; margin-top: 24px; }
+.pay-field label { display: block; margin-bottom: 7px; font-size: 14px; font-weight: 600; }
+/* 16px보다 작으면 iOS가 입력할 때 화면을 확대한다. */
+.pay-field input { width: 100%; height: 48px; padding: 0 13px; border: 1px solid #b5a999; border-radius: 5px; background: #fff; color: var(--ink); font-size: 16px; }
+.pay-field input::placeholder { color: var(--muted); }
+.pay-field input[aria-invalid="true"] { border-color: var(--red); }
+.pay-field p { margin: 6px 0 0; color: var(--red); font-size: 13px; }
+.pay-terms { display: grid; gap: 6px; margin: 0; padding: 0 0 0 17px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.pay-form .primary-button { min-height: 52px; font-size: 16px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pay-spinner { animation-duration: 3s; }
+}

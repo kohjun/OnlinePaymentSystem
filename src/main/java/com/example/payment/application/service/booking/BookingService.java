@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** 자리 선점, 조회, 해제, 만료. 돈은 움직이지 않는다. */
+/** 자리 선점, 결제 링크, 조회, 해제, 만료. 돈은 움직이지 않는다. */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -72,6 +72,10 @@ public class BookingService {
         List<BookingView> items = rows.stream().limit(query.limit()).map(row -> BookingView.of(row, now)).toList();
         BookingView last = rows.size() > query.limit() ? items.get(items.size() - 1) : null;
         return new BookingPage(items, last != null ? new PageCursor(last.createdAt(), last.bookingId()) : null);
+    }
+
+    public BookingView createCheckout(BookingCaller caller, String bookingId) {
+        return writer.createCheckout(caller, bookingId);
     }
 
     public BookingView release(BookingCaller caller, String bookingId) {

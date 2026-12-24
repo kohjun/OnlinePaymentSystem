@@ -72,6 +72,21 @@ public class Booking {
     @Column(name = "expires_at", nullable = false, updatable = false)
     private Instant expiresAt;
 
+    /** 결제 페이지 주소의 비밀값. 결제 링크를 만들기 전에는 없다. */
+    @Column(name = "checkout_token")
+    private String checkoutToken;
+
+    /** 무료 예약에는 없다. */
+    @Column(name = "payment_intent_id")
+    private String paymentIntentId;
+
+    /** 결제 페이지에서 고객이 입력한 이름과 연락처. 에이전트에게는 보여주지 않는다. */
+    @Column(name = "customer_name")
+    private String customerName;
+
+    @Column(name = "customer_phone")
+    private String customerPhone;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -80,17 +95,49 @@ public class Booking {
 
     /** 기한이 지났지만 아직 만료 작업이 자리를 반환하지 않은 선점. 밖에서는 이미 만료된 것으로 본다. */
     public boolean isLapsedAt(Instant now) {
-        return status == BookingStatus.HELD && !now.isBefore(expiresAt);
+        return status.expires() && !now.isBefore(expiresAt);
+    }
+
+    public boolean isFree() {
+        return totalPrice == 0;
+    }
+
+    /** @param paymentIntentId 무료 예약이면 null */
+    public void awaitPayment(String checkoutToken, String paymentIntentId, Instant now) {
+        this.checkoutToken = checkoutToken;
+        this.paymentIntentId = paymentIntentId;
+        moveTo(BookingStatus.AWAITING_PAYMENT, now);
+    }
+
+    public void enterContact(String name, String phone, Instant now) {
+        customerName = name;
+        customerPhone = phone;
+        updatedAt = now;
+    }
+
+    public void startPayment(Instant now) {
+        moveTo(BookingStatus.PAYMENT_PROCESSING, now);
+    }
+
+    public void confirm(Instant now) {
+        moveTo(BookingStatus.CONFIRMED, now);
+    }
+
+    public void failPayment(Instant now) {
+        moveTo(BookingStatus.PAYMENT_FAILED, now);
     }
 
     public void release(Instant now) {
-        status = BookingStatus.RELEASED;
-        updatedAt = now;
+        moveTo(BookingStatus.RELEASED, now);
     }
 
     /** 만료 작업이 언제 돌았는지와 관계없이 기한을 만료 시각으로 남긴다. */
     public void expire() {
-        status = BookingStatus.EXPIRED;
-        updatedAt = expiresAt;
+        moveTo(BookingStatus.EXPIRED, expiresAt);
+    }
+
+    private void moveTo(BookingStatus next, Instant at) {
+        status = next;
+        updatedAt = at;
     }
 }

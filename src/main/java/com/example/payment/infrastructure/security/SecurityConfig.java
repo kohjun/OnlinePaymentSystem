@@ -161,6 +161,8 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/", "/index.html", "/shared.html", "/seller.html", "/app", "/app/**", "/*.css", "/*.js", "/*.png", "/*.ico", "/catalog/**", "/error").permitAll()
+                        // 결제 페이지. 고객은 로그인하지 않고, 주소에 든 비밀값으로 예약 하나만 다룬다.
+                        .requestMatchers("/pay/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/system/health", "/api/system/health/**", "/api/system/readiness", "/api/payments/health").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/media/product-images/**", "/api/media/listings/*/images").permitAll()
                         .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()

@@ -1,6 +1,8 @@
 package com.example.payment.application.service.booking;
 
 import com.example.payment.application.service.InventoryHoldService;
+import com.example.payment.application.service.TossIntentStateWriter;
+import com.example.payment.domain.entity.TossPaymentIntent;
 import com.example.payment.domain.model.booking.BookableSlot;
 import com.example.payment.domain.model.booking.Booking;
 import com.example.payment.domain.model.booking.BookingIdempotencyKey;
@@ -11,11 +13,16 @@ import com.example.payment.domain.repository.BookableSlotRepository;
 import com.example.payment.domain.repository.BookingIdempotencyKeyRepository;
 import com.example.payment.domain.repository.BookingRepository;
 import com.example.payment.domain.repository.InventoryRepository;
+import com.example.payment.domain.repository.TossPaymentIntentRepository;
+import com.example.payment.infrastructure.gateway.TossPaymentsProperties;
+import com.example.payment.infrastructure.util.IdGenerator;
 import com.example.payment.infrastructure.util.ResourceReservationService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
@@ -26,10 +33,12 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 예약 상태를 바꾸는 유일한 클래스. 메서드 하나가 트랜잭션 하나이며 예약과 재고 선점을 함께 바꾼다.
+ * 예약을 만들고 상태를 바꾼다. 메서드 하나가 트랜잭션 하나이며 예약과 재고 선점을 함께 바꾼다. 결제의 시작과 결과만
+ * {@link BookingPaymentWriter}가 적고, 그 밖의 클래스는 예약 상태를 바꾸지 않는다.
  *
- * 잠그는 순서는 시간, 예약, 선점, 재고다. {@link BookingCatalogService#putSlot}도 시간, 재고 순으로 잠근다.
+ * 잠그는 순서는 시간, 예약, 선점, 결제 의도, 재고다. {@link BookingCatalogService#putSlot}도 시간, 재고 순으로 잠근다.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 class BookingWriter {
@@ -38,6 +47,8 @@ class BookingWriter {
     private static final Duration IDEMPOTENCY_RETENTION = Duration.ofHours(24);
     private static final String ID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     private static final int ID_LENGTH = 26;
+    private static final String TOKEN_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    private static final int TOKEN_LENGTH = 32;
 
     private final BookingRepository bookings;
     private final BookingIdempotencyKeyRepository idempotencyKeys;
@@ -45,6 +56,9 @@ class BookingWriter {
     private final InventoryRepository inventories;
     private final InventoryHoldService holds;
     private final ResourceReservationService resources;
+    private final TossPaymentIntentRepository paymentIntents;
+    private final TossIntentStateWriter paymentIntentWriter;
+    private final TossPaymentsProperties tossProperties;
     private final SecureRandom random = new SecureRandom();
 
     /**
@@ -93,8 +107,7 @@ class BookingWriter {
                 .build();
         // 고객 식별자는 사업자가 정한 값이라 마켓 회원 번호와 같을 수 있다. 마켓에서 자기 예약으로 보이지 않게 예약 번호를 넣는다.
         holds.hold(booking.getBookingId(), slot.getProductId(), booking.getBookingId(), booking.getQuantity(),
-                LocalDateTime.ofInstant(booking.getExpiresAt(), ZoneId.systemDefault()),
-                HOLD_SOURCE, HOLD_SOURCE, booking.getBookingId());
+                holdDeadline(booking), HOLD_SOURCE, HOLD_SOURCE, booking.getBookingId());
         booking = bookings.saveAndFlush(booking);
         idempotencyKeys.save(BookingIdempotencyKey.builder()
                 .tenantId(tenantId).idempotencyKey(idempotencyKey).requestHash(request.fingerprint())
@@ -115,6 +128,47 @@ class BookingWriter {
         return inventory.getAvailableQuantity();
     }
 
+    /** 결제 링크를 만든다. 이미 있으면 같은 링크를 돌려준다. 돈은 움직이지 않는다. */
+    @Transactional
+    BookingView createCheckout(BookingCaller caller, String bookingId) {
+        Booking booking = bookings.findForUpdate(bookingId).filter(caller::canSee)
+                .orElseThrow(BookingWriter::notFound);
+        Instant now = now();
+        requireNotExpired(booking, now);
+        switch (booking.getStatus()) {
+            case HELD -> booking.awaitPayment(randomText(TOKEN_ALPHABET, TOKEN_LENGTH),
+                    booking.isFree() ? null : openPayment(booking), now);
+            case AWAITING_PAYMENT -> {
+                // 만들어 둔 링크를 그대로 쓴다.
+            }
+            default -> throw invalidState(booking, "결제가 시작됐거나 끝난 예약은 결제 링크를 만들 수 없습니다.");
+        }
+        return BookingView.of(booking, now);
+    }
+
+    /**
+     * 고객이 결제 페이지에서 입력한 이름과 연락처를 저장한다. 결제할 금액이 없는 예약은 바로 확정한다.
+     *
+     * @return 결제할 내용. 무료 예약이면 null
+     */
+    @Transactional
+    TossPaymentIntent enterContact(String checkoutToken, String name, String phone) {
+        Booking booking = bookings.findByCheckoutTokenForUpdate(checkoutToken)
+                .orElseThrow(BookingWriter::linkNotFound);
+        Instant now = now();
+        requireNotExpired(booking, now);
+        if (booking.getStatus() != BookingStatus.AWAITING_PAYMENT) {
+            throw invalidState(booking, "이미 결제했거나 끝난 예약입니다.");
+        }
+        booking.enterContact(name, phone, now);
+        if (!booking.isFree()) {
+            return paymentIntents.findById(booking.getPaymentIntentId()).orElseThrow();
+        }
+        holds.confirm(booking.getBookingId(), null, null);
+        booking.confirm(now);
+        return null;
+    }
+
     /** 이미 끝난 선점이면 현재 상태를 그대로 돌려준다. */
     @Transactional
     BookingView release(BookingCaller caller, String bookingId) {
@@ -126,15 +180,14 @@ class BookingWriter {
             return BookingView.of(booking, now);
         }
         switch (booking.getStatus()) {
-            case HELD -> {
+            case HELD, AWAITING_PAYMENT -> {
                 freeHold(booking, "CANCELLED");
                 booking.release(now);
             }
             case EXPIRED, RELEASED -> {
                 // 자리는 이미 반환됐다.
             }
-            default -> throw new ApiProblemException(ApiErrorCode.INVALID_BOOKING_STATE,
-                    "결제가 시작됐거나 확정된 예약은 해제할 수 없습니다.", Map.of("bookingStatus", booking.getStatus()));
+            default -> throw invalidState(booking, "결제가 시작됐거나 확정된 예약은 해제할 수 없습니다.");
         }
         return BookingView.of(booking, now);
     }
@@ -154,6 +207,60 @@ class BookingWriter {
 
     static ApiProblemException notFound() {
         return new ApiProblemException(ApiErrorCode.BOOKING_NOT_FOUND, "예약을 찾을 수 없습니다.");
+    }
+
+    static ApiProblemException linkNotFound() {
+        return new ApiProblemException(ApiErrorCode.BOOKING_NOT_FOUND, "결제 링크를 찾을 수 없습니다.");
+    }
+
+    private static ApiProblemException invalidState(Booking booking, String detail) {
+        return new ApiProblemException(ApiErrorCode.INVALID_BOOKING_STATE, detail,
+                Map.of("bookingStatus", booking.getStatus()));
+    }
+
+    static ApiProblemException expired(Booking booking) {
+        return new ApiProblemException(ApiErrorCode.BOOKING_EXPIRED, "예약 기한이 지나 자리가 반환됐습니다.",
+                Map.of("bookingStatus", BookingStatus.EXPIRED,
+                        "nextAction", NextAction.of(booking, BookingStatus.EXPIRED)));
+    }
+
+    private static void requireNotExpired(Booking booking, Instant now) {
+        if (booking.getStatus() == BookingStatus.EXPIRED || booking.isLapsedAt(now)) {
+            throw expired(booking);
+        }
+    }
+
+    /**
+     * 토스 결제창에 넘길 주문을 만들고 재고 선점에 묶는다. 기한은 예약과 같다.
+     *
+     * @return 결제 의도 번호
+     */
+    private String openPayment(Booking booking) {
+        String problem = tossProperties.clientKeyProblem();
+        if (problem != null) {
+            log.error("Checkout is unavailable: {}", problem);
+            throw new ApiProblemException(ApiErrorCode.PAYMENT_NOT_CONFIGURED,
+                    "결제가 설정되지 않아 결제 링크를 만들 수 없습니다. 사업자에게 알려 주세요.");
+        }
+        String bookingId = booking.getBookingId();
+        String productId = slots.findById(new BookableSlot.Key(booking.getTenantId(), booking.getSlotId()))
+                .orElseThrow().getProductId();
+        TossPaymentIntent intent = paymentIntents.save(TossPaymentIntent.builder()
+                .intentId("TOSS-INTENT-" + IdGenerator.generateEventId()).orderId(IdGenerator.generateOrderId())
+                .idempotencyKey("booking:" + bookingId).requestHash(HOLD_SOURCE).clientId(HOLD_SOURCE)
+                .customerId(bookingId).productId(productId).quantity(booking.getQuantity())
+                .amount(BigDecimal.valueOf(booking.getTotalPrice()).setScale(2)).currency("KRW")
+                .paymentMethod("CREDIT_CARD").orderName(booking.getOfferingTitle())
+                // 로그인하지 않은 고객이 결제한다. 토스 SDK의 비회원 값과 같다.
+                .customerKey("ANONYMOUS").merchantId(booking.getTenantId())
+                .inventoryReservationId(bookingId).status("READY").expiresAt(holdDeadline(booking))
+                .build());
+        holds.claim(bookingId, intent.getIntentId(), productId, bookingId, booking.getQuantity());
+        return intent.getIntentId();
+    }
+
+    private static LocalDateTime holdDeadline(Booking booking) {
+        return LocalDateTime.ofInstant(booking.getExpiresAt(), ZoneId.systemDefault());
     }
 
     private CreatedBooking replay(BookingCaller caller, BookingIdempotencyKey used, BookingRequest request) {
@@ -201,20 +308,32 @@ class BookingWriter {
         booking.expire();
     }
 
+    /** 자리를 반환한다. 결제창을 열어 둔 고객이 나중에 결제하지 못하도록 결제 의도부터 닫는다. */
     private void freeHold(Booking booking, String terminalStatus) {
-        if (!holds.releaseUnpaid(booking.getBookingId(), terminalStatus)) {
-            throw new IllegalStateException("BOOKING_HOLD_NOT_RELEASABLE: " + booking.getBookingId());
+        String bookingId = booking.getBookingId();
+        if (booking.getPaymentIntentId() != null) {
+            paymentIntentWriter.cancelReady(booking.getPaymentIntentId());
+        }
+        boolean freed = holds.releaseUnpaid(bookingId, terminalStatus)
+                // 무료 예약은 확정하다가 실패하면 재고만 확정된 채 남을 수 있다. 돈이 없으므로 그대로 되돌린다.
+                || (booking.isFree() && holds.compensate(bookingId));
+        if (!freed) {
+            throw new IllegalStateException("BOOKING_HOLD_NOT_RELEASABLE: " + bookingId);
         }
     }
 
     private String newBookingId() {
-        StringBuilder id = new StringBuilder("bkg_");
-        random.ints(ID_LENGTH, 0, ID_ALPHABET.length()).forEach(index -> id.append(ID_ALPHABET.charAt(index)));
-        return id.toString();
+        return "bkg_" + randomText(ID_ALPHABET, ID_LENGTH);
+    }
+
+    private String randomText(String alphabet, int length) {
+        StringBuilder text = new StringBuilder(length);
+        random.ints(length, 0, alphabet.length()).forEach(index -> text.append(alphabet.charAt(index)));
+        return text.toString();
     }
 
     /** DB가 보관하는 정밀도에 맞춰야 저장한 뒤 다시 읽은 응답이 처음 응답과 같다. */
-    private static Instant now() {
+    static Instant now() {
         return Instant.now().truncatedTo(ChronoUnit.MICROS);
     }
 }

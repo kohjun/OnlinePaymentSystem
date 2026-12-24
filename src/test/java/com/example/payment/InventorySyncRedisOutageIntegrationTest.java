@@ -101,6 +101,8 @@ class InventorySyncRedisOutageIntegrationTest extends TestcontainersIntegrationS
             docker.unpauseContainerCmd(REDIS.getContainerId()).exec();
         }
 
+        // 실패한 시도로 차례가 맨 뒤로 갔다. 다른 테스트가 남긴 기록이 한 번에 처리하는 수보다 많아도 먼저 처리되게 한다.
+        jdbc.update("update inventory_sync_issues set updated_at = ? where product_id = ?", longAgo, productId);
         runPass();
 
         assertEquals(2, count("RESOLVED"));

@@ -6,6 +6,7 @@ import com.example.payment.application.service.InventorySyncIssueService;
 import com.example.payment.application.service.RefundCoordinator;
 import com.example.payment.application.service.VirtualAccountDepositService;
 import com.example.payment.application.service.VirtualAccountPolicy;
+import com.example.payment.application.service.booking.BookingPaymentWriter;
 import com.example.payment.domain.entity.InventoryReservationRecord;
 import com.example.payment.domain.entity.OrderRecord;
 import com.example.payment.domain.entity.PaymentRecord;
@@ -51,6 +52,7 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
     private final com.example.payment.application.service.InventoryReleasePolicy releasePolicy;
     private final com.example.payment.application.service.RefundLedgerWriter refundWriter;
     private final com.example.payment.application.service.InventoryHoldService holds;
+    private final BookingPaymentWriter bookings;
     private VirtualAccountDepositService deposits;
     private VirtualAccountPolicy virtualAccounts;
 
@@ -308,6 +310,7 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
             return ReservationWorkflowStepResult.success("order already paid");
         }
 
+        bookings.confirm(command.getReservationId());
         order.setStatus("PAID");
         order.setPaymentId(command.getPaymentId());
         orderRepository.save(order);
@@ -320,6 +323,7 @@ public class CompleteReservationActivitiesImpl implements CompleteReservationAct
     @Override
     @Transactional
     public void cancelReservation(ReservationWorkflowCommand command, String reason) {
+        bookings.fail(command.getReservationId());
         if (!holds.compensate(command)) return;
 
         // A late createOrder retry may have committed between the two compensation activities.

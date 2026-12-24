@@ -46,7 +46,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ApiV1BookingIntegrationTest extends ApiV1IntegrationTestSupport {
 
-    private static final String SLOT = "slot-1";
     /** 테스트의 마켓플레이스 요청은 이 고객으로 로그인한 것으로 처리된다. */
     private static final String MARKETPLACE_CUSTOMER = "CUST-1049";
 
@@ -556,54 +555,9 @@ class ApiV1BookingIntegrationTest extends ApiV1IntegrationTestSupport {
         assertEquals(200, changed.getStatusCode().value(), () -> String.valueOf(changed.getBody()));
     }
 
-    private String agentKey() {
-        return key(tenant, ApiKeyKind.AGENT, Set.of(ApiScope.BOOKINGS_READ, ApiScope.BOOKINGS_WRITE));
-    }
-
-    private Map<String, Object> booking(String customerReference, int quantity) {
-        return Map.of("slotId", SLOT, "quantity", quantity, "customer", Map.of("reference", customerReference));
-    }
-
-    private String newKey() {
-        return UUID.randomUUID().toString();
-    }
-
-    private ResponseEntity<Map> book(String key, Map<String, Object> body) {
-        return book(key, newKey(), body);
-    }
-
-    private ResponseEntity<Map> book(String key, String idempotencyKey, Map<String, Object> body) {
-        HttpHeaders headers = headers(key);
-        headers.set("Idempotency-Key", idempotencyKey);
-        return rest.exchange("/api/v1/bookings", HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
-    }
-
-    private ResponseEntity<Map> release(String key, String bookingId) {
-        return call(HttpMethod.POST, "/bookings/" + bookingId + "/release", key, null);
-    }
-
-    private String id(ResponseEntity<Map> response) {
-        assertEquals(201, response.getStatusCode().value(), () -> String.valueOf(response.getBody()));
-        return (String) response.getBody().get("bookingId");
-    }
-
     private List<String> ids(ResponseEntity<Map> page) {
         assertEquals(200, page.getStatusCode().value(), () -> String.valueOf(page.getBody()));
         return ((List<Map<String, Object>>) page.getBody().get("items")).stream()
                 .map(item -> (String) item.get("bookingId")).toList();
-    }
-
-    private Instant time(Map<String, Object> booking, String field) {
-        return OffsetDateTime.parse((String) booking.get(field)).toInstant();
-    }
-
-    /** 한 시간 전에 만들어 1분 전에 기한이 지난 예약으로 바꾼다. */
-    private Instant lapse(String bookingId) {
-        jdbc.update("""
-                update bookings set created_at = now() - interval '1 hour', updated_at = now() - interval '1 hour',
-                    expires_at = date_trunc('second', now()) - interval '1 minute' where booking_id = ?
-                """, bookingId);
-        return jdbc.queryForObject("select expires_at from bookings where booking_id = ?", OffsetDateTime.class, bookingId)
-                .toInstant();
     }
 }

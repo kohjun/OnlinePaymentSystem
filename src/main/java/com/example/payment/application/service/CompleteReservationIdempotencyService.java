@@ -148,7 +148,16 @@ public class CompleteReservationIdempotencyService {
         return value == null || value.trim().isEmpty() ? fallback : value.trim();
     }
 
+    /**
+     * 결제 의도가 있으면 의도만으로 정한다. 결제 페이지, 웹훅, 복구 작업은 테넌트 정보가 서로 다를 수 있는데,
+     * 그때 다른 워크플로가 시작되면 같은 결제를 두 번 처리한다.
+     */
     public String workflowId(CompleteReservationRequest request) {
+        String intentId = request.getPaymentInfo().getTossIntentId();
+        if (intentId != null && !intentId.isBlank()) {
+            return "complete-reservation-" + UUID.nameUUIDFromBytes(
+                    ("toss-intent:" + intentId).getBytes(StandardCharsets.UTF_8));
+        }
         String tenant = defaultText(TenantContext.getTenantId(), "default");
         String merchant = defaultText(request.getPaymentInfo().getMerchantId(), "default");
         String scope = tenant.length() + ":" + tenant + merchant.length() + ":" + merchant

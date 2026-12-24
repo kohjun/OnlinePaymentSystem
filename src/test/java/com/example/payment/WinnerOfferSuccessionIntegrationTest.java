@@ -440,6 +440,9 @@ class WinnerOfferSuccessionIntegrationTest extends TestcontainersIntegrationSupp
 
     /** 테스트 설정은 재조정 작업을 끄므로 같은 빈 구성으로 직접 만들어 동기화 단계만 돌린다. */
     private void reconcileSyncIssues() {
+        // 한 번에 처리하는 수가 정해져 있으므로 다른 테스트가 남긴 기록보다 먼저 처리되게 한다.
+        jdbcTemplate.update("update inventory_sync_issues set updated_at = updated_at - interval '1 year' "
+                + "where product_id in (?, ?)", AUCTION_PRODUCT, RAFFLE_PRODUCT);
         ReflectionTestUtils.invokeMethod(
                 beanFactory.createBean(InventoryReconciliationJob.class), "reconcileSyncIssues");
     }

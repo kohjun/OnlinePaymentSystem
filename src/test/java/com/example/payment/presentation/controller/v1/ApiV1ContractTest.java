@@ -44,7 +44,7 @@ class ApiV1ContractTest {
         assertFields("BookingPage", BookingPageResponse.class);
         assertFields("NextAction", NextAction.class);
         // 지정 좌석, 결제, 취소는 다음 단계에서 채운다.
-        assertFields("Booking", BookingResponse.class, "units", "checkout", "cancellation", "pollAfterSeconds");
+        assertFields("Booking", BookingResponse.class, "units", "cancellation");
     }
 
     @Test

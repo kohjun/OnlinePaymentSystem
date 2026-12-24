@@ -1,5 +1,6 @@
 package com.example.payment.application.service;
 
+import com.example.payment.application.service.booking.BookingPaymentWriter;
 import com.example.payment.domain.entity.TossPaymentIntent;
 import com.example.payment.domain.repository.*;
 import com.example.payment.presentation.dto.request.TossPaymentConfirmRequest;
@@ -16,11 +17,14 @@ public class TossIntentStateWriter {
     private final TossPaymentIntentRepository intents;
     private final InventoryReservationRecordRepository holds;
     private final ObjectMapper mapper;
+    private final BookingPaymentWriter bookings;
 
     @Transactional
     public TossPaymentIntent authenticate(TossPaymentConfirmRequest request) {
-        var hold = intents.findHoldId(request.getIntentId())
-                .map(id -> holds.findByIdForUpdate(id).orElseThrow()).orElse(null);
+        String holdId = intents.findHoldId(request.getIntentId()).orElse(null);
+        // 아래에서 거절하면 함께 취소된다.
+        bookings.start(holdId);
+        var hold = holdId != null ? holds.findByIdForUpdate(holdId).orElseThrow() : null;
         var intent = intents.findByIdForUpdate(request.getIntentId()).orElseThrow();
         if (!intent.getOrderId().equals(request.getOrderId()) || (intent.getPaymentKey() != null && !intent.getPaymentKey().equals(request.getPaymentKey()))) {
             throw new IllegalArgumentException("TOSS_PAYMENT_CONFLICT");

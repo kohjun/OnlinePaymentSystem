@@ -263,6 +263,9 @@ class ReservationUnknownHoldIntegrationTest extends TestcontainersIntegrationSup
     }
 
     private void reconcile() {
+        // 한 번에 처리하는 수가 정해져 있으므로 다른 테스트가 남긴 기록보다 먼저 처리되게 한다.
+        jdbc.update("update inventory_sync_issues set updated_at = updated_at - interval '1 year' where product_id = ?",
+                productId);
         // 만료 정리까지 돌리면 다른 테스트의 예약을 건드리므로 동기화 기록 처리만 실행한다.
         ReflectionTestUtils.invokeMethod(new InventoryReconciliationJob(inventories, redis, reservations,
                 transactionManager, redisTemplate, issues, issueService, holds, releasePolicy), "reconcileSyncIssues");

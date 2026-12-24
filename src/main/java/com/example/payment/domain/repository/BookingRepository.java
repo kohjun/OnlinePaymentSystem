@@ -21,6 +21,12 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
     @Query("SELECT b FROM Booking b WHERE b.bookingId = :bookingId")
     Optional<Booking> findForUpdate(@Param("bookingId") String bookingId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT b FROM Booking b WHERE b.checkoutToken = :checkoutToken")
+    Optional<Booking> findByCheckoutTokenForUpdate(@Param("checkoutToken") String checkoutToken);
+
+    Optional<Booking> findByCheckoutToken(String checkoutToken);
+
     /** 진행 중인 예약. ux_bookings_active_customer와 같은 조건이라 많아야 하나다. */
     @Query("""
             SELECT b FROM Booking b
@@ -34,7 +40,8 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
 
     @Query("""
             SELECT b.bookingId FROM Booking b
-            WHERE b.status = com.example.payment.domain.model.booking.BookingStatus.HELD
+            WHERE b.status IN (com.example.payment.domain.model.booking.BookingStatus.HELD,
+                               com.example.payment.domain.model.booking.BookingStatus.AWAITING_PAYMENT)
               AND b.expiresAt <= :now
               AND b.tenantId = :tenantId AND b.slotId = :slotId
             """)
@@ -44,7 +51,8 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
     /** 번호순으로 이어 읽는다. 계속 실패하는 예약이 있어도 뒤의 예약이 차례를 얻는다. */
     @Query("""
             SELECT b.bookingId FROM Booking b
-            WHERE b.status = com.example.payment.domain.model.booking.BookingStatus.HELD
+            WHERE b.status IN (com.example.payment.domain.model.booking.BookingStatus.HELD,
+                               com.example.payment.domain.model.booking.BookingStatus.AWAITING_PAYMENT)
               AND b.expiresAt <= :now
               AND b.bookingId > :afterBookingId
             ORDER BY b.bookingId
@@ -52,8 +60,8 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
     List<String> findLapsed(@Param("now") Instant now, @Param("afterBookingId") String afterBookingId, Limit limit);
 
     /**
-     * 최근에 만든 순으로 읽는다. 문자열 조건은 비어 있으면 거르지 않는다. 기한이 지난 선점은 저장된 상태가
-     * HELD여도 EXPIRED로 찾는다.
+     * 최근에 만든 순으로 읽는다. 문자열 조건은 비어 있으면 거르지 않는다. 기한이 지난 선점은 만료 작업이 아직
+     * 돌지 않았어도 EXPIRED로 찾는다.
      *
      * @param anyStatus true면 {@code status}를 보지 않는다
      */
@@ -64,10 +72,13 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
               AND (:customerReference = '' OR b.customerReference = :customerReference)
               AND (:slotId = '' OR b.slotId = :slotId)
               AND (:anyStatus = TRUE
-                   OR (b.status = :status AND NOT (b.status = com.example.payment.domain.model.booking.BookingStatus.HELD
-                                                   AND b.expiresAt <= :now))
+                   OR (b.status = :status
+                       AND NOT (b.status IN (com.example.payment.domain.model.booking.BookingStatus.HELD,
+                                             com.example.payment.domain.model.booking.BookingStatus.AWAITING_PAYMENT)
+                                AND b.expiresAt <= :now))
                    OR (:status = com.example.payment.domain.model.booking.BookingStatus.EXPIRED
-                       AND b.status = com.example.payment.domain.model.booking.BookingStatus.HELD
+                       AND b.status IN (com.example.payment.domain.model.booking.BookingStatus.HELD,
+                                        com.example.payment.domain.model.booking.BookingStatus.AWAITING_PAYMENT)
                        AND b.expiresAt <= :now))
               AND (b.createdAt < :beforeCreatedAt
                    OR (b.createdAt = :beforeCreatedAt AND b.bookingId < :beforeBookingId))

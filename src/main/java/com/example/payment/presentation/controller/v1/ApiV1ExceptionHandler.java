@@ -74,7 +74,7 @@ class ApiV1ExceptionHandler {
     private ResponseEntity<ProblemDetail> respond(ApiErrorCode code, String detail, Map<String, ?> properties) {
         ResponseEntity.BodyBuilder response = ResponseEntity.status(code.status())
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON);
-        if (code.status().value() == 503) {
+        if (code.status().value() == 503 && code.retryable()) {
             response.header(HttpHeaders.RETRY_AFTER, ApiProblemWriter.RETRY_AFTER_SECONDS);
         }
         return response.body(ApiProblems.of(code, detail, properties));

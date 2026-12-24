@@ -6,6 +6,7 @@ import com.example.payment.application.service.booking.BookingCaller;
 import com.example.payment.application.service.booking.BookingQuery;
 import com.example.payment.application.service.booking.BookingRequest;
 import com.example.payment.application.service.booking.BookingService;
+import com.example.payment.application.service.booking.BookingView;
 import com.example.payment.application.service.booking.CreatedBooking;
 import com.example.payment.application.service.booking.PageCursor;
 import com.example.payment.domain.model.api.ApiKeyKind;
@@ -55,7 +56,7 @@ class BookingController {
         if (created.replayed()) {
             response.header(IDEMPOTENCY_REPLAYED, "true");
         }
-        return response.body(BookingResponse.of(created.booking()));
+        return response.body(respond(key, created.booking()));
     }
 
     @GetMapping
@@ -79,17 +80,30 @@ class BookingController {
             return new BookingPageResponse(List.of(), null);
         }
         return BookingPageResponse.of(bookings.list(caller(key),
-                new BookingQuery(customerReference, slotId, bookingStatus, before, limit)));
+                new BookingQuery(customerReference, slotId, bookingStatus, before, limit)), showsContact(key));
     }
 
     @GetMapping("/{bookingId}")
     BookingResponse get(@AuthenticationPrincipal ApiKeyPrincipal key, @PathVariable String bookingId) {
-        return BookingResponse.of(bookings.get(caller(key), bookingId));
+        return respond(key, bookings.get(caller(key), bookingId));
+    }
+
+    @PostMapping("/{bookingId}/checkout")
+    BookingResponse createCheckout(@AuthenticationPrincipal ApiKeyPrincipal key, @PathVariable String bookingId) {
+        return respond(key, bookings.createCheckout(caller(key), bookingId));
     }
 
     @PostMapping("/{bookingId}/release")
     BookingResponse release(@AuthenticationPrincipal ApiKeyPrincipal key, @PathVariable String bookingId) {
-        return BookingResponse.of(bookings.release(caller(key), bookingId));
+        return respond(key, bookings.release(caller(key), bookingId));
+    }
+
+    private BookingResponse respond(ApiKeyPrincipal key, BookingView booking) {
+        return BookingResponse.of(booking, showsContact(key));
+    }
+
+    private boolean showsContact(ApiKeyPrincipal key) {
+        return key.kind() == ApiKeyKind.SERVER;
     }
 
     private BookingCaller caller(ApiKeyPrincipal key) {

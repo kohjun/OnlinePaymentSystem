@@ -1,6 +1,10 @@
 package com.example.payment.application.service.booking;
 
+import com.example.payment.domain.model.booking.Booking;
 import com.example.payment.domain.model.booking.BookingStatus;
+
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 
 /**
  * 다음에 누가 무엇을 해야 하는지. 값은 docs/api/v1/openapi.yaml의 NextAction과 같다.
@@ -17,13 +21,27 @@ public record NextAction(Type type, Actor actor, String message) {
         return new NextAction(Type.START_OVER, Actor.AGENT, message);
     }
 
-    static NextAction of(BookingStatus status) {
+    /** @param status 조회 시점의 상태. 기한이 지난 선점은 저장된 상태와 다르다. */
+    static NextAction of(Booking booking, BookingStatus status) {
         return switch (status) {
             case HELD -> new NextAction(Type.CREATE_CHECKOUT, Actor.AGENT, "결제 링크를 만들어 고객에게 보여주세요.");
+            case AWAITING_PAYMENT -> new NextAction(Type.PAY, Actor.CUSTOMER, "고객이 " + deadline(booking)
+                    + "까지 결제 링크에서 직접 " + (booking.isFree()
+                    ? "예약을 확정해야 합니다. 결제할 금액은 없습니다." : "결제해야 합니다."));
+            case PAYMENT_PROCESSING -> new NextAction(Type.WAIT, Actor.SYSTEM,
+                    "결제 결과를 확인하고 있습니다. 다시 결제하지 말고 기다려 주세요.");
+            case CONFIRMED -> new NextAction(Type.NONE, Actor.NOBODY, "예약이 확정됐습니다.");
+            case PAYMENT_FAILED -> startOver(
+                    "결제가 완료되지 않아 자리가 반환됐습니다. 결제된 금액은 없거나 모두 환불됐습니다. 예약하려면 다시 선점하세요.");
             case EXPIRED -> startOver("기한 안에 결제하지 않아 자리가 반환됐습니다. 예약하려면 다시 선점하세요.");
             case RELEASED -> new NextAction(Type.NONE, Actor.NOBODY, "선점을 해제했습니다. 결제된 금액은 없습니다.");
-            // 나머지 상태는 결제와 취소를 만드는 단계에서 생긴다.
-            default -> throw new IllegalStateException("Booking status is not supported yet: " + status);
+            // 취소를 만드는 단계에서 생긴다.
+            case CANCELLED -> throw new IllegalStateException("Booking status is not supported yet: " + status);
         };
+    }
+
+    private static String deadline(Booking booking) {
+        ZonedDateTime time = booking.getExpiresAt().atZone(ZoneId.of(booking.getTimeZone()));
+        return time.getHour() + "시" + (time.getMinute() == 0 ? "" : " " + time.getMinute() + "분");
     }
 }
