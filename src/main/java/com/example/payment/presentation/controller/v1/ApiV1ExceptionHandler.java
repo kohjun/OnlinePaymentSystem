@@ -11,6 +11,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -20,6 +21,7 @@ import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
 
@@ -45,6 +47,15 @@ class ApiV1ExceptionHandler {
     ResponseEntity<ProblemDetail> notAcceptable(HttpMediaTypeNotAcceptableException failure) {
         return respond(ApiErrorCode.VALIDATION_FAILED, "요청 값이 올바르지 않습니다.",
                 Map.of("errors", Map.of("Accept", "application/json만 돌려줄 수 있습니다.")));
+    }
+
+    /** 예약 관리 화면의 주소에서 로그인한 사람의 권한이 모자란 것. API 키로 부르는 주소에서는 나지 않는다. */
+    @ExceptionHandler
+    ResponseEntity<ProblemDetail> loginRefused(ResponseStatusException failure) {
+        HttpStatus status = HttpStatus.valueOf(failure.getStatusCode().value());
+        String code = status == HttpStatus.UNAUTHORIZED ? "AUTHENTICATION_REQUIRED" : "ACCESS_DENIED";
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(ApiProblems.of(status, code, failure.getReason(), false));
     }
 
     @ExceptionHandler

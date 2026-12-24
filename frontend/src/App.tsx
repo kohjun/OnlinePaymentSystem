@@ -113,13 +113,14 @@ export function App() {
   }, [identity, refreshNotifications]);
 
   const admin = Boolean(identity?.roles.includes('ADMIN'));
+  const managesBookings = admin || Boolean(identity?.roles.includes('BOOKING_MANAGER'));
   useEffect(() => {
     setWaitingCancellations(undefined);
-    if (!admin) return;
+    if (!managesBookings) return;
     refreshWaitingCancellations();
     const timer = window.setInterval(refreshWaitingCancellations, 30_000);
     return () => window.clearInterval(timer);
-  }, [admin, refreshWaitingCancellations]);
+  }, [managesBookings, refreshWaitingCancellations]);
 
   useEffect(() => {
     if (!identityLoaded) return;
@@ -344,7 +345,7 @@ export function App() {
         </form>
         <nav className="header-actions" aria-label="사용자 메뉴">
           {admin && <button className="header-actions__admin" type="button" title="운영 관리" onClick={() => openAdmin('OPERATIONS')}><ShieldCheck /><span>운영 관리</span></button>}
-          {admin && <button className="header-actions__bookings" type="button" title="예약 관리" onClick={() => openAdmin('BOOKINGS')}
+          {managesBookings && <button className="header-actions__bookings" type="button" title="예약 관리" onClick={() => openAdmin('BOOKINGS')}
             aria-label={`예약 관리, 승인할 취소 ${waitingCancellations ?? 0}건`}>
             <CalendarCheck /><span>예약 관리</span>{Boolean(waitingCancellations) && <span className="badge-count">{Math.min(waitingCancellations!, 99)}</span>}
           </button>}

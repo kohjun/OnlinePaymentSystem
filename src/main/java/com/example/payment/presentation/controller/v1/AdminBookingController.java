@@ -22,7 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 사업자가 예약 관리 화면에서 예약을 보고 취소 요청을 결정하는 주소. 화면만 쓰므로 v1 계약에는 넣지 않는다. API 키가 아니라
- * 관리자 로그인으로 부르고, 고객사는 API 키 관리처럼 관리자가 요청한 고객사다.
+ * 관리자나 예약 담당자의 로그인으로 부른다. 관리자는 요청한 고객사를, 예약 담당자는 토큰에 적힌 고객사만 다룬다.
  */
 @RestController
 @RequestMapping("/api/admin/bookings")
@@ -78,7 +78,7 @@ class AdminBookingController {
     }
 
     private BookingCaller operator() {
-        authorizationGuard.requireAdmin();
+        authorizationGuard.requireBookingManager();
         return BookingCaller.operator(TenantContext.getTenantId(), authorizationGuard.currentPrincipal().userId());
     }
 }

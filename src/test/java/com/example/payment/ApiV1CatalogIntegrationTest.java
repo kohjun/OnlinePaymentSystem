@@ -18,6 +18,11 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.Instant;
@@ -45,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ApiV1CatalogIntegrationTest extends ApiV1IntegrationTestSupport {
 
     @Autowired private InventoryHoldService holds;
+    @Autowired private JwtEncoder tokens;
     @Autowired private ResourceReservationService resources;
 
     private String agent;
@@ -451,6 +457,47 @@ class ApiV1CatalogIntegrationTest extends ApiV1IntegrationTestSupport {
     }
 
     @Test
+    void bookingManagersRunTheirOwnMerchantOnly() {
+        putOffering(server, "pottery", "도자기 클래스");
+        putSlot(server, "slot-1", slot("pottery"));
+        String manager = token("BOOKING_MANAGER", tenant);
+        Map<String, Object> newKey = Map.of("name", "예약 서버", "kind", "SERVER", "scopes", List.of("slots:read"));
+
+        for (String path : List.of("/bookings", "/bookings/cancellations/summary", "/offerings",
+                "/slots?from=" + Instant.now(), "/api-keys")) {
+            assertEquals(200, signedIn(manager, tenant, HttpMethod.GET, "/api/admin" + path, null), path);
+            assertEquals(403, signedIn(manager, otherTenant, HttpMethod.GET, "/api/admin" + path, null), path);
+            // 고객사가 적히지 않은 토큰은 헤더로 고객사를 고를 수 없다.
+            assertEquals(403, signedIn(token("BOOKING_MANAGER", null), tenant, HttpMethod.GET, "/api/admin" + path, null), path);
+        }
+        assertEquals(200, signedIn(manager, tenant, HttpMethod.PUT, "/api/admin/offerings/glass", Map.of("title", "유리 공예")));
+        assertEquals(200, signedIn(manager, tenant, HttpMethod.PUT, "/api/admin/slots/slot-2", slot("glass")));
+        assertEquals(201, signedIn(manager, tenant, HttpMethod.POST, "/api/admin/api-keys", newKey));
+        assertEquals(403, signedIn(manager, otherTenant, HttpMethod.PUT, "/api/admin/offerings/glass", Map.of("title", "유리 공예")));
+        assertEquals(403, signedIn(manager, otherTenant, HttpMethod.POST, "/api/admin/api-keys", newKey));
+        assertEquals(0, count("select count(*) from bookable_offerings where tenant_id = ?", otherTenant));
+    }
+
+    @Test
+    void bookingManagersCannotRunTheMarketplace() {
+        String manager = token("BOOKING_MANAGER", tenant);
+
+        for (String path : List.of("/api/admin/operations/queues", "/api/admin/operations/audit", "/api/sellers/moderation/listings",
+                "/api/c2c/moderation/reports", "/api/system/inventory/reconcile", "/api/reservations/system/status",
+                "/api/reservations/product/PROD-1/stats", "/actuator/metrics")) {
+            assertEquals(403, signedIn(manager, tenant, HttpMethod.GET, path, null), path);
+        }
+        for (String path : List.of("/api/admin/payments/PAY-1/refund", "/api/admin/operations/queues/refunds/items/1/actions/retry",
+                "/api/sellers/moderation/SELLER-1/approve", "/api/sellers/SELLER-1/payouts/PAYOUT-1/release",
+                "/api/system/inventory/reconcile", "/api/queue/clear", "/api/marketplace/events/EVENT-1/raffle/draw",
+                "/api/marketplace/events/EVENT-1/auction/close")) {
+            assertEquals(403, signedIn(manager, tenant, HttpMethod.POST, path, null), path);
+        }
+        // 관리자의 토큰에는 같은 주소가 열려 있다.
+        assertEquals(200, signedIn(token("ADMIN", tenant), tenant, HttpMethod.GET, "/api/admin/operations/queues", null));
+    }
+
+    @Test
     void capacityFollowsStockThatOnlyRedisKnowsAbout() {
         putOffering(server, "pottery", "도자기 클래스");
         putSlot(server, "slot-1", slot("pottery"));
@@ -491,6 +538,22 @@ class ApiV1CatalogIntegrationTest extends ApiV1IntegrationTestSupport {
         HttpHeaders headers = signedInHeaders(tenantId, role);
         headers.set("X-EverySale-Customer-Id", "USER-" + runId);
         return rest.exchange("/api/admin" + path, method, new HttpEntity<>(body, headers), Map.class);
+    }
+
+    /** 로그인 서비스가 발급한 것과 같은 모양의 토큰. 목 인증은 헤더를 그대로 믿으므로 고객사 확인을 시험할 수 없다. */
+    private String token(String role, String tenantId) {
+        JwtClaimsSet.Builder claims = JwtClaimsSet.builder().subject("USER-" + runId)
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(600)).claim("roles", List.of(role));
+        if (tenantId != null) {
+            claims.claim("tenant_id", tenantId);
+        }
+        return tokens.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims.build())).getTokenValue();
+    }
+
+    private int signedIn(String token, String tenantId, HttpMethod method, String path, Object body) {
+        HttpHeaders headers = headers(token);
+        headers.set("X-Tenant-Id", tenantId);
+        return rest.exchange(path, method, new HttpEntity<>(body, headers), String.class).getStatusCode().value();
     }
 
     private List<Integer> sorted(List<Integer> values) {

@@ -9,6 +9,7 @@ import com.example.payment.domain.repository.OrderRecordRepository;
 import com.example.payment.domain.repository.PaymentRecordRepository;
 import com.example.payment.domain.repository.SellerProfileRepository;
 import com.example.payment.domain.repository.TossPaymentIntentRepository;
+import com.example.payment.infrastructure.tenancy.TenantContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -67,6 +69,7 @@ class AuthorizationGuardTest {
     @AfterEach
     void tearDown() {
         SecurityContextHolder.clearContext();
+        TenantContext.clear();
     }
 
     @Test
@@ -139,6 +142,49 @@ class AuthorizationGuardTest {
         authenticateJwt(Map.of("sub", "admin-1", "customer_id", "ADMIN-1"), "ROLE_ADMIN");
 
         assertDoesNotThrow(() -> authorizationGuard.requireAdmin());
+    }
+
+    @Test
+    void requireBookingManager_allowsAdministratorsAndTheManagerOfTheRequestedTenant() {
+        TenantContext.set("tenant-a", "partner", "corr");
+
+        authenticateJwt(Map.of("sub", "manager-1", "tenant_id", "tenant-a"), "ROLE_BOOKING_MANAGER");
+        assertDoesNotThrow(() -> authorizationGuard.requireBookingManager());
+
+        authenticateJwt(Map.of("sub", "admin-1"), "ROLE_ADMIN");
+        assertDoesNotThrow(() -> authorizationGuard.requireBookingManager());
+    }
+
+    @Test
+    void requireBookingManager_rejectsOtherTenantsAndOtherRoles() {
+        TenantContext.set("tenant-a", "partner", "corr");
+
+        authenticateJwt(Map.of("sub", "manager-1", "tenant_id", "tenant-b"), "ROLE_BOOKING_MANAGER");
+        assertBookingManagementDenied();
+        // 고객사가 적히지 않은 토큰으로 요청 헤더의 고객사를 다루게 두지 않는다.
+        authenticateJwt(Map.of("sub", "manager-1"), "ROLE_BOOKING_MANAGER");
+        assertBookingManagementDenied();
+        authenticateJwt(Map.of("sub", "customer-1", "tenant_id", "tenant-a"), "ROLE_CUSTOMER", "ROLE_SELLER");
+        assertBookingManagementDenied();
+
+        verify(securityAuditService, times(2)).recordDenied(
+                "BOOKING_MANAGEMENT_ACCESS", "TENANT", "tenant-a", "Tenant ownership mismatch.");
+        verify(securityAuditService).recordDenied(
+                "BOOKING_MANAGEMENT_ACCESS", "TENANT", "tenant-a", "Booking manager role is required.");
+    }
+
+    @Test
+    void requireAdmin_rejectsBookingManager() {
+        TenantContext.set("tenant-a", "partner", "corr");
+        authenticateJwt(Map.of("sub", "manager-1", "tenant_id", "tenant-a"), "ROLE_BOOKING_MANAGER");
+
+        assertEquals(HttpStatus.FORBIDDEN,
+                assertThrows(ResponseStatusException.class, () -> authorizationGuard.requireAdmin()).getStatusCode());
+    }
+
+    private void assertBookingManagementDenied() {
+        assertEquals(HttpStatus.FORBIDDEN,
+                assertThrows(ResponseStatusException.class, () -> authorizationGuard.requireBookingManager()).getStatusCode());
     }
 
     private void authenticate(String customerId, String... roles) {
