@@ -27,6 +27,9 @@ import static org.mockito.Mockito.when;
 
 class ApiKeyServiceTest {
 
+    private static final ApiKeyLimits.Limits SERVER_LIMITS = new ApiKeyLimits.Limits(1200, 200);
+    private static final ApiKeyLimits.Limits AGENT_LIMITS = new ApiKeyLimits.Limits(300, 20);
+
     private final ApiKeyRepository repository = mock(ApiKeyRepository.class);
     private final Map<String, ApiKey> stored = new HashMap<>();
 
@@ -81,7 +84,18 @@ class ApiKeyServiceTest {
         assertTrue(service("SINGLE_TENANT", "").authenticate(foreign).isEmpty());
     }
 
+    @Test
+    void limitsFollowTheKindOfTheKey() {
+        ApiKeyService service = service("DEMO", "");
+        String server = service.issue("tenant-a", "서버", ApiKeyKind.SERVER, Set.of(ApiScope.SLOTS_READ), null, "admin").secret();
+        String agent = service.issue("tenant-a", "에이전트", ApiKeyKind.AGENT, Set.of(ApiScope.SLOTS_READ), null, "admin").secret();
+
+        assertEquals(SERVER_LIMITS, service.authenticate(server).orElseThrow().limits());
+        assertEquals(AGENT_LIMITS, service.authenticate(agent).orElseThrow().limits());
+    }
+
     private ApiKeyService service(String mode, String allowedTenant) {
-        return new ApiKeyService(repository, mock(SecurityAuditService.class), mode, allowedTenant);
+        return new ApiKeyService(repository, mock(SecurityAuditService.class), new ApiKeyLimits(SERVER_LIMITS, AGENT_LIMITS),
+                mode, allowedTenant);
     }
 }

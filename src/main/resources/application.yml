@@ -335,6 +335,14 @@ app:
     refill-rate: 2
     client-window-seconds: 60
     client-max-requests: 120
+  # v1 API와 MCP의 키 하나에 적용하는 상한 (docs/api/v1/design.md)
+  api-key-limits:
+    server:
+      calls-per-minute: ${API_KEY_SERVER_CALLS_PER_MINUTE:1200}
+      unpaid-bookings: ${API_KEY_SERVER_UNPAID_BOOKINGS:200}
+    agent:
+      calls-per-minute: ${API_KEY_AGENT_CALLS_PER_MINUTE:300}
+      unpaid-bookings: ${API_KEY_AGENT_UNPAID_BOOKINGS:20}
   queue:
     enabled: false
     promote-size: 50

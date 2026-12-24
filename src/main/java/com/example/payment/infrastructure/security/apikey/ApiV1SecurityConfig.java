@@ -3,6 +3,7 @@ package com.example.payment.infrastructure.security.apikey;
 import com.example.payment.application.service.booking.ApiErrorCode;
 import com.example.payment.domain.model.api.ApiScope;
 import com.example.payment.infrastructure.security.SecurityAuditService;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
@@ -25,12 +26,13 @@ import java.util.Map;
  * API 키는 마켓 API에서 통하지 않는다.
  */
 @Configuration
+@EnableConfigurationProperties(ApiKeyLimits.class)
 public class ApiV1SecurityConfig {
 
     @Bean
     @Order(1)
-    SecurityFilterChain apiV1SecurityFilterChain(HttpSecurity http, ApiKeyService apiKeys, ApiProblemWriter problems,
-                                                 SecurityAuditService audit) throws Exception {
+    SecurityFilterChain apiV1SecurityFilterChain(HttpSecurity http, ApiKeyService apiKeys, ApiKeyCallLimiter calls,
+                                                 ApiProblemWriter problems, SecurityAuditService audit) throws Exception {
         return http.securityMatcher("/api/v1/**", "/mcp")
                 .csrf(AbstractHttpConfigurer::disable)
                 // 키를 브라우저에 두지 않으므로 다른 출처의 호출을 허용하지 않는다.
@@ -38,6 +40,7 @@ public class ApiV1SecurityConfig {
                 .logout(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .addFilterBefore(new ApiKeyAuthenticationFilter(apiKeys, problems), AnonymousAuthenticationFilter.class)
+                .addFilterAfter(new ApiKeyCallLimitFilter(calls, problems), ApiKeyAuthenticationFilter.class)
                 .authorizeHttpRequests(requests -> requests
                         .requestMatchers(HttpMethod.GET, "/api/v1/slots", "/api/v1/slots/{slotId}",
                                 "/api/v1/slots/{slotId}/units").access(scope(ApiScope.SLOTS_READ))

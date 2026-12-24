@@ -9,6 +9,7 @@ import com.example.payment.application.service.booking.BookingService;
 import com.example.payment.application.service.booking.BookingView;
 import com.example.payment.domain.model.api.ApiScope;
 import com.example.payment.infrastructure.security.SecurityAuditService;
+import com.example.payment.infrastructure.security.apikey.ApiKeyCallLimiter;
 import com.example.payment.infrastructure.security.apikey.ApiKeyPrincipal;
 import com.example.payment.presentation.error.ApiProblems;
 import org.springframework.core.io.ClassPathResource;
@@ -35,6 +36,7 @@ class McpTools {
     private final BookingCatalogService catalog;
     private final BookingService bookings;
     private final BookingCancellationService cancellations;
+    private final ApiKeyCallLimiter calls;
     private final SecurityAuditService audit;
     private final StrictJsonReader reader;
     private final JsonMapper jsonMapper;
@@ -42,10 +44,12 @@ class McpTools {
     private final Map<String, Tool> tools;
 
     McpTools(BookingCatalogService catalog, BookingService bookings, BookingCancellationService cancellations,
-             SecurityAuditService audit, StrictJsonReader reader, JsonMapper jsonMapper) throws IOException {
+             ApiKeyCallLimiter calls, SecurityAuditService audit, StrictJsonReader reader, JsonMapper jsonMapper)
+            throws IOException {
         this.catalog = catalog;
         this.bookings = bookings;
         this.cancellations = cancellations;
+        this.calls = calls;
         this.audit = audit;
         this.reader = reader;
         this.jsonMapper = jsonMapper;
@@ -99,6 +103,7 @@ class McpTools {
     Result call(String name, Map<String, Object> arguments) {
         ApiKeyPrincipal key = (ApiKeyPrincipal) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
         try {
+            calls.count(key);
             Tool tool = tools.get(name);
             requireScope(key, name, tool.scope());
             return new Result(jsonMapper.writeValueAsString(

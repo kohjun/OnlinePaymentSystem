@@ -44,6 +44,16 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
     Optional<Booking> findActive(@Param("tenantId") String tenantId, @Param("slotId") String slotId,
                                  @Param("customerReference") String customerReference);
 
+    /** 이 키로 잡아 두고 아직 결제하지 않은 예약 수. 기한이 지난 선점은 아직 정리하지 않았어도 세지 않는다. */
+    @Query("""
+            SELECT COUNT(b) FROM Booking b
+            WHERE b.status IN (com.example.payment.domain.model.booking.BookingStatus.HELD,
+                               com.example.payment.domain.model.booking.BookingStatus.AWAITING_PAYMENT)
+              AND b.expiresAt > :now
+              AND b.apiKeyId = :apiKeyId
+            """)
+    long countUnpaid(@Param("apiKeyId") String apiKeyId, @Param("now") Instant now);
+
     @Query("""
             SELECT b.bookingId FROM Booking b
             WHERE b.status IN (com.example.payment.domain.model.booking.BookingStatus.HELD,

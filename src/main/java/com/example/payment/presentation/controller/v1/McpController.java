@@ -29,7 +29,7 @@ class McpController {
             create_checkout_link, then get_booking while the payment is pending. Only status CONFIRMED means booked; \
             for any other status follow nextAction. All amounts are in KRW. \
             A failed call returns a problem object: decide by its code, and repeat the same call only when \
-            retryable is true.""";
+            retryable is true, after retryAfterSeconds if present.""";
     /** 도구의 인자는 길어야 몇 KB다. */
     static final int MAX_REQUEST_BYTES = 64 * 1024;
 

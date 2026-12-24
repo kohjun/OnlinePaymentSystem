@@ -23,7 +23,7 @@ class BookingServiceTest {
     /** 지난 선점을 찾은 뒤 저장하기 전에 기한이 지나면 만료된 예약이 진행 중인 예약으로 보일 수 있다. */
     @Test
     void holdThatEndsWhileRepeatingIsReplacedInsteadOfReturned() {
-        BookingCaller caller = new BookingCaller("tenant-1", "key-1", true, false);
+        BookingCaller caller = new BookingCaller("tenant-1", "key-1", true, false, 20);
         BookingRequest request = new BookingRequest("slot-1", 2, "cust-1", 70000L, 10);
         BookingView fresh = view(BookingStatus.HELD);
         when(bookings.findLapsedInSlot(any(), any(), any())).thenReturn(List.of());

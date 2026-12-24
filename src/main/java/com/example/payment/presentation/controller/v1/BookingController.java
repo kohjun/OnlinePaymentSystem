@@ -134,6 +134,6 @@ class BookingController {
 
     static BookingCaller caller(ApiKeyPrincipal key) {
         return new BookingCaller(key.tenantId(), key.apiKeyId(), key.kind() == ApiKeyKind.AGENT,
-                key.scopes().contains(ApiScope.CANCELLATIONS_APPROVE));
+                key.scopes().contains(ApiScope.CANCELLATIONS_APPROVE), key.limits().unpaidBookings());
     }
 }

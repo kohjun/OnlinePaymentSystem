@@ -36,15 +36,18 @@ public class ApiKeyService {
 
     private final ApiKeyRepository apiKeys;
     private final SecurityAuditService audit;
+    private final ApiKeyLimits limits;
     private final String onlyTenantId;
     private final SecureRandom random = new SecureRandom();
 
     public ApiKeyService(ApiKeyRepository apiKeys,
                          SecurityAuditService audit,
+                         ApiKeyLimits limits,
                          @Value("${app.tenancy.mode:DEMO}") String tenancyMode,
                          @Value("${app.tenancy.allowed-tenant-id:}") String allowedTenantId) {
         this.apiKeys = apiKeys;
         this.audit = audit;
+        this.limits = limits;
         this.onlyTenantId = "SINGLE_TENANT".equalsIgnoreCase(tenancyMode.trim()) ? allowedTenantId.trim() : null;
     }
 
@@ -110,7 +113,7 @@ public class ApiKeyService {
                 .filter(apiKey -> apiKey.isUsableAt(Instant.now()))
                 .filter(apiKey -> onlyTenantId == null || onlyTenantId.equals(apiKey.getTenantId()))
                 .map(apiKey -> new ApiKeyPrincipal(apiKey.getApiKeyId(), apiKey.getTenantId(),
-                        apiKey.getKind(), Set.copyOf(apiKey.getScopes())));
+                        apiKey.getKind(), Set.copyOf(apiKey.getScopes()), limits.of(apiKey.getKind())));
     }
 
     private String hash(String secret) {
