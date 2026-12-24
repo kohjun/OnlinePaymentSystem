@@ -40,6 +40,12 @@ dependencies {
     // 상관관계 ID만으로는 어디서 시간이 갔는지 알 수 없다.
     implementation 'org.springframework.boot:spring-boot-starter-opentelemetry'
 
+    // MCP 서버(/mcp). Spring AI 2.1은 Spring Boot 4.2를 요구하므로 그 아래의 공식 SDK를 직접 쓴다.
+    implementation('io.modelcontextprotocol.sdk:mcp:2.2.1') {
+        // 도구의 입력은 REST와 같은 코드로 검사하므로 SDK의 스키마 검사기는 쓰지 않는다. Jackson 3.2도 요구한다.
+        exclude group: 'com.networknt', module: 'json-schema-validator'
+    }
+
     // HTTP 클라이언트
     implementation 'org.apache.httpcomponents:httpclient:4.5.13'
 
@@ -96,6 +102,13 @@ dependencies {
     testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
     testImplementation 'org.testcontainers:testcontainers-postgresql'
     testImplementation 'org.testcontainers:testcontainers-kafka'
+}
+
+// MCP 도구의 이름, 설명, 입력은 설계 문서에만 적고 서버도 그 파일을 읽는다.
+tasks.named('processResources') {
+    from('docs/api/v1/mcp-tools.json') {
+        into 'mcp'
+    }
 }
 
 tasks.withType(Test).configureEach {

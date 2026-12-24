@@ -65,22 +65,25 @@ class BookingWriter {
     /**
      * 멱등키, 예약, 재고 선점을 함께 저장한다. 실패하면 아무것도 남지 않으므로 같은 키로 다시 시도할 수 있다.
      *
+     * @param idempotencyKey 없으면 null. 그때는 같은 내용으로 진행 중인 예약을 오류 대신 돌려준다
      * @throws InventoryHoldService.InsufficientInventoryException Redis나 DB의 잔여 수량이 모자랄 때.
      *                                                            다른 선점이 진행 중이면 매진이 아닐 수 있다.
      */
     @Transactional
     CreatedBooking create(BookingCaller caller, String idempotencyKey, BookingRequest request) {
         String tenantId = caller.tenantId();
-        if (!bookings.tryLock("booking-key:" + tenantId + "/" + idempotencyKey)) {
-            throw new ApiProblemException(ApiErrorCode.IDEMPOTENCY_IN_PROGRESS,
-                    "같은 Idempotency-Key의 요청을 처리하고 있습니다. 잠시 뒤 같은 요청을 다시 보내세요.");
-        }
-        BookingIdempotencyKey used = idempotencyKeys
-                .findById(new BookingIdempotencyKey.Key(tenantId, idempotencyKey))
-                .filter(key -> key.getExpiresAt().isAfter(Instant.now()))
-                .orElse(null);
-        if (used != null) {
-            return replay(caller, used, request);
+        if (idempotencyKey != null) {
+            if (!bookings.tryLock("booking-key:" + tenantId + "/" + idempotencyKey)) {
+                throw new ApiProblemException(ApiErrorCode.IDEMPOTENCY_IN_PROGRESS,
+                        "같은 Idempotency-Key의 요청을 처리하고 있습니다. 잠시 뒤 같은 요청을 다시 보내세요.");
+            }
+            BookingIdempotencyKey used = idempotencyKeys
+                    .findById(new BookingIdempotencyKey.Key(tenantId, idempotencyKey))
+                    .filter(key -> key.getExpiresAt().isAfter(Instant.now()))
+                    .orElse(null);
+            if (used != null) {
+                return replay(caller, used, request);
+            }
         }
 
         // 같은 고객의 요청은 차례로 처리한다. 겹치면 뒤의 요청이 중복 대신 매진으로 보일 수 있다.
@@ -90,9 +93,13 @@ class BookingWriter {
                         "시간을 찾을 수 없습니다: " + request.slotId()));
         Instant now = now();
         // 이미 자리를 잡은 고객에게 매진이나 판매 마감이라고 답하지 않도록 중복부터 본다.
-        bookings.findActive(tenantId, request.slotId(), request.customerReference()).ifPresent(existing -> {
+        Booking existing = bookings.findActive(tenantId, request.slotId(), request.customerReference()).orElse(null);
+        if (existing != null) {
+            if (idempotencyKey == null && caller.canSee(existing) && request.describes(existing)) {
+                return new CreatedBooking(BookingView.of(existing, now), true);
+            }
             throw duplicate(caller, existing);
-        });
+        }
         SlotView offer = SlotView.of(slots.findRow(tenantId, request.slotId()).orElseThrow(), now);
         long totalPrice = checkOffer(offer, request);
 
@@ -110,10 +117,12 @@ class BookingWriter {
         holds.hold(booking.getBookingId(), slot.getProductId(), booking.getBookingId(), booking.getQuantity(),
                 holdDeadline(booking), HOLD_SOURCE, HOLD_SOURCE, booking.getBookingId());
         booking = bookings.saveAndFlush(booking);
-        idempotencyKeys.save(BookingIdempotencyKey.builder()
-                .tenantId(tenantId).idempotencyKey(idempotencyKey).requestHash(request.fingerprint())
-                .bookingId(booking.getBookingId()).expiresAt(now.plus(IDEMPOTENCY_RETENTION))
-                .build());
+        if (idempotencyKey != null) {
+            idempotencyKeys.save(BookingIdempotencyKey.builder()
+                    .tenantId(tenantId).idempotencyKey(idempotencyKey).requestHash(request.fingerprint())
+                    .bookingId(booking.getBookingId()).expiresAt(now.plus(IDEMPOTENCY_RETENTION))
+                    .build());
+        }
         return new CreatedBooking(BookingView.asCreated(booking), false);
     }
 

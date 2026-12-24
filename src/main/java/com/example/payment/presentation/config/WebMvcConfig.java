@@ -21,6 +21,6 @@ public class WebMvcConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         // API 모니터링 인터셉터 등록
         registry.addInterceptor(requestMonitoringInterceptor)
-                .addPathPatterns("/api/**"); // API 경로만 모니터링
+                .addPathPatterns("/api/**", "/mcp"); // API 경로만 모니터링
     }
 }

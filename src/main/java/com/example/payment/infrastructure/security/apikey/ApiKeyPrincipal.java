@@ -10,6 +10,12 @@ import java.util.Set;
 public record ApiKeyPrincipal(String apiKeyId, String tenantId, ApiKeyKind kind, Set<ApiScope> scopes)
         implements AuthenticatedPrincipal {
 
+    /** 취소를 승인할 수 있는 키는 취소를 요청할 수도 있다. */
+    public boolean allows(ApiScope required) {
+        return scopes.contains(required)
+                || (required == ApiScope.CANCELLATIONS_REQUEST && scopes.contains(ApiScope.CANCELLATIONS_APPROVE));
+    }
+
     @Override
     public String getName() {
         return apiKeyId;

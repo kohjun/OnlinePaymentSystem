@@ -236,8 +236,9 @@ abstract class ApiV1IntegrationTestSupport extends TestcontainersIntegrationSupp
     }
 
     protected ResponseEntity<Map> call(HttpMethod method, String path, String key, Object body) {
-        return rest.exchange(java.net.URI.create(rest.getRootUri() + "/api/v1" + path.replace(" ", "%20")),
-                method, json(key, body), Map.class);
+        // 한글은 직접 인코딩해야 한다. 그대로 두면 물음표로 바뀌어 전송된다.
+        String address = java.net.URI.create(rest.getRootUri() + "/api/v1" + path.replace(" ", "%20")).toASCIIString();
+        return rest.exchange(java.net.URI.create(address), method, json(key, body), Map.class);
     }
 
     protected ResponseEntity<Object> admin(HttpMethod method, String path, String tenantId, String role, Object body) {

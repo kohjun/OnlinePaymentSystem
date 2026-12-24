@@ -1,12 +1,12 @@
 # v1 API와 MCP 도구 설계
 
-상태: 설계 확정(2026-12-23). 4단계(취소 요청, 승인, 환불)까지 구현했다.
+상태: 설계 확정(2026-12-23). 5단계(MCP 도구)까지 모두 구현했다.
 작성일: 2026-12-22
 
 | 파일 | 내용 |
 | --- | --- |
 | [openapi.yaml](./openapi.yaml) | REST 계약의 원본 |
-| [mcp-tools.json](./mcp-tools.json) | 에이전트에 노출할 MCP 도구 6개의 이름, 설명, 입력 스키마 |
+| [mcp-tools.json](./mcp-tools.json) | 에이전트에 노출하는 MCP 도구 6개의 이름, 설명, 입력 스키마. 서버가 이 파일을 읽어 그대로 알린다 |
 | 이 문서 | 설계 이유, 기존 코드와의 연결, 구현 순서 |
 
 ## 범위
@@ -91,8 +91,9 @@ stateDiagram-v2
 - `POST /bookings`만 `Idempotency-Key`를 요구한다. 키는 고객사별로 구분하고 24시간 보관한다. 예약과 같은 트랜잭션에
   저장하므로 실패한 요청의 키는 남지 않는다.
 - 나머지 POST는 이미 원하는 상태면 현재 상태를 돌려주므로 키가 필요 없다.
-- MCP의 `create_booking`에는 키가 없다. REST라면 `DUPLICATE_ACTIVE_BOOKING`이 될 요청에서 수량과 좌석이 같으면 기존 예약을
-  정상 결과로 돌려주고, 다르면 오류로 알린다.
+- MCP의 `create_booking`에는 키가 없다. REST라면 `DUPLICATE_ACTIVE_BOOKING`이 될 요청에서 수량, 좌석, 총액이 같으면 기존 예약을
+  정상 결과로 돌려주고, 다르면 오류로 알린다. 총액은 기존 예약에 고정된 금액과 비교한다. `holdMinutes`만 다르면 같은 요청으로
+  보며, 처음 정한 기한은 바뀌지 않는다. 다른 AGENT 키의 예약은 내용이 같아도 돌려주지 않는다.
 - 클라이언트는 `code`와 `retryable`로만 판단한다.
 
 ## 인증
@@ -121,8 +122,13 @@ stateDiagram-v2
 - REST와 같은 서비스 클래스를 호출한다. MCP 전용 업무 규칙은 위의 중복 처리뿐이다.
 - 성공하면 REST의 `Booking` 또는 `SlotPage`와 같은 구조를 돌려준다. 오류는 `isError: true`와 함께 `Problem` JSON을 돌려준다.
 - `mcp-tools.json`의 `_meta`는 REST 작업과 권한을 연결한 설계 정보이며 실제 응답에는 넣지 않는다.
-- 상태가 없는 서버로 만든다. 2026-07-28 스펙은 세션을 없앴고, Spring AI는 2.1.0부터 `spring.ai.mcp.server.protocol=MODERN`으로
-  이를 지원한다. 2.1.1은 Spring Boot 4.2.1 기준으로 빌드됐고 이 저장소는 4.1.2이므로, 5단계 전에 Boot 업그레이드나 호환 확인이 필요하다.
+- 응답은 JSON을 담은 텍스트 하나다. 도구에 `outputSchema`를 두지 않으므로 `structuredContent`는 쓰지 않는다.
+- 주소는 `/mcp` 하나이고 상태도 세션도 없다. 2026-07-28 규격과 `initialize`로 시작하는 이전 규격(2025-11-25까지)을 함께 받는다. 모든
+  에이전트 앱이 새 규격을 쓰는지 확인하지 못했기 때문이다. 어느 규격으로 불러도 도구, 결과, 예약이 같다.
+- 공식 MCP Java SDK를 직접 쓴다. Spring AI 2.1은 Spring Boot 4.2를 요구하는데 이 저장소는 4.1이다.
+- 필요한 권한은 도구마다 다르고 `McpTools`가 확인한다. 권한이 없으면 `ACCESS_DENIED`와 `requiredScope`를 도구의 오류로 돌려준다. 키가
+  없거나 틀리면 REST처럼 401이다.
+- `Origin`이 있는 요청은 403이다. 키를 브라우저 화면에 두면 안 되므로 서버에서만 부른다.
 - 상품 이름과 설명은 사업자가 쓴 글이다. 도구 설명에 지시가 아닌 데이터라고 밝혔고, 승인과 금액 검사는 서버가 한다.
 
 ## 결제 페이지
@@ -157,7 +163,7 @@ stateDiagram-v2
 | 취소 | `BookingCancellationService`가 `RefundCoordinator`와 `InventoryRestorationService`를 재사용함. 끊긴 환불은 `RefundRecoveryService`가 이어 받음(4단계) | 없음 |
 | 멱등성 | 예약 요청은 `booking_idempotency_keys`에 고객사별로 저장(2단계). 결제 의도의 키는 `bookingId`로, 워크플로 번호는 결제 의도 번호로 만듦(3단계) | 없음 |
 | 고객사 구분 | v1 테이블과 `payment_idempotencies`에만 `tenant_id`가 있음 | 새 테이블은 처음부터 `tenant_id`를 넣고 유일 제약에도 포함 |
-| 인증 | `/api/v1/**`는 API 키 전용 필터 체인을 씀(1단계) | `/mcp`에도 같은 키 인증을 적용 |
+| 인증 | `/api/v1/**`와 `/mcp`는 API 키 전용 필터 체인을 씀(1, 5단계) | 없음 |
 
 현재 마켓에서는 결제가 끝난 좌석이 다시 팔리는 문제가 있었고, 선점에 좌석 번호를 저장하도록 고쳤다(V53,
 [결제 복구 ADR](../../adr/payment-recovery.md)). 발급이 끝난 티켓을 분쟁으로 환불하면 좌석이 자동으로 풀리지 않는 규칙은 그대로다.
@@ -171,7 +177,7 @@ v1에서 환불된 좌석을 다시 팔려면 이 규칙을 따로 정해야 한
 | 2 (구현함) | 선점, 조회, 해제, 만료 | 동시 요청에서 정원을 넘지 않고, 같은 멱등키가 예약을 하나만 만든다 (`ApiV1BookingIntegrationTest`) |
 | 3 (구현함) | 결제 페이지와 결제 링크 | 승인 응답이 끊겨도 이중 결제 없이 `CONFIRMED` 또는 `PAYMENT_FAILED`로 끝난다 (`ApiV1CheckoutPaymentIntegrationTest`) |
 | 4 (구현함) | 취소 요청, 승인, 환불 | AGENT 키로는 어떤 순서로 호출해도 환불이 시작되지 않는다 (`ApiV1CancellationIntegrationTest`) |
-| 5 | MCP 도구 6개 | 실제 에이전트가 검색부터 확정까지 진행하고, 반복 호출해도 예약이 하나다 |
+| 5 (구현함) | MCP 도구 6개 | 에이전트가 검색부터 확정까지 진행하고, 반복 호출해도 예약이 하나다 (`ApiV1McpIntegrationTest`, 공식 SDK의 클라이언트로 확인) |
 
 지정 좌석은 뒤에 추가한다. 그동안 `ASSIGNED` 시간 등록과 `unitIds`가 있는 예약은 `VALIDATION_FAILED`로 거절한다.
 
@@ -205,11 +211,14 @@ v1에서 환불된 좌석을 다시 팔려면 이 규칙을 따로 정해야 한
   다음 취소의 환불액이 된다.
 - 고객이나 에이전트가 적은 사유는 결제사에 보내지 않는다.
 
-다음 단계에서 지킬 것:
+새 REST 주소는 `ApiV1SecurityConfig`에, 새 MCP 도구는 `mcp-tools.json`과 `McpTools`에 권한과 함께 등록한다. 등록하지 않은 주소와 도구는
+어떤 키로도 열리지 않는다.
 
-- 새 주소는 `ApiV1SecurityConfig`에 권한과 함께 등록한다. 등록하지 않은 주소는 어떤 키로도 열리지 않는다.
-- 키별 호출 수와 결제 전 예약 수의 상한(`ACTIVE_BOOKING_LIMIT`)은 아직 없다. 첫 고객의 규모를 보고 정하며, 외부 에이전트에 키를
-  주기 전에 넣어야 한다. 그전에는 키 하나가 한 시간의 자리를 모두 잡을 수 있다.
+외부 에이전트에 키를 주기 전에 할 것:
+
+- 키별 호출 수와 결제 전 예약 수의 상한(`ACTIVE_BOOKING_LIMIT`)은 아직 없다. 첫 고객의 규모를 보고 정한다. 그전에는 키 하나가 한 시간의 자리를 모두 잡을
+  수 있다.
+- 쓰려는 에이전트 앱을 `/mcp`에 실제로 연결해 본다. 지금까지는 SDK의 클라이언트로만 확인했다.
 
 ## 확정한 결정
 
