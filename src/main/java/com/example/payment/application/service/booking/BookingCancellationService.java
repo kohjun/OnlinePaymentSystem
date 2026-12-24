@@ -3,6 +3,7 @@ package com.example.payment.application.service.booking;
 import com.example.payment.application.service.RefundCoordinator;
 import com.example.payment.application.service.booking.BookingCancellationWriter.ApprovedRefund;
 import com.example.payment.domain.entity.PaymentRecord;
+import com.example.payment.domain.model.booking.CancellationStatus;
 import com.example.payment.domain.repository.BookingRepository;
 import com.example.payment.domain.repository.RefundRecordRepository;
 import com.example.payment.infrastructure.gateway.PaymentGatewayFactory;
@@ -53,6 +54,11 @@ public class BookingCancellationService {
     public BookingView reject(BookingCaller caller, String bookingId, String reason) {
         writer.reject(caller, bookingId, reason);
         return bookings.get(caller, bookingId);
+    }
+
+    /** 사업자의 결정을 기다리는 취소 요청 수 */
+    public long countAwaitingApproval(String tenantId) {
+        return bookingRows.countByTenantIdAndCancellationStatus(tenantId, CancellationStatus.AWAITING_APPROVAL);
     }
 
     /** 환불이 끝나지 않았거나 환불이 예약에 반영되지 않은 결제. */

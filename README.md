@@ -2,7 +2,7 @@
 
 에브리세일은 일반 판매, 선착순 한정 판매, 좌석형 티켓 예매, 실시간 경매, 무작위 래플을 지원하는 C2C 마켓플레이스입니다. Redis 재고 선점, Temporal Saga, Toss Payments 결제, 보상 트랜잭션, Outbox 이벤트 발행을 하나의 거래 흐름으로 연결합니다.
 
-공식 웹 화면은 React 기반 `http://localhost:8080/app/`입니다. 루트 URL과 과거 `index.html`, `shared.html`, `seller.html` 진입점도 모두 `/app/`으로 이동합니다. 구매, 판매자 상품 등록·주문·배송·정산, 관리자 검수 기능은 같은 애플리케이션에서 권한에 따라 표시됩니다. 판매 방식에서 `DROP`은 선착순 한정 판매, `RAFFLE`은 중복 응모를 막은 무작위 추첨을 뜻합니다.
+공식 웹 화면은 React 기반 `http://localhost:8080/app/`입니다. 루트 URL과 과거 `index.html`, `shared.html`, `seller.html` 진입점도 모두 `/app/`으로 이동합니다. 구매, 판매자 상품 등록·주문·배송·정산, 관리자 검수와 예약 관리 기능은 같은 애플리케이션에서 권한에 따라 표시됩니다. 판매 방식에서 `DROP`은 선착순 한정 판매, `RAFFLE`은 중복 응모를 막은 무작위 추첨을 뜻합니다.
 
 ### 거래 복구 원칙
 
@@ -434,9 +434,9 @@ The desktop partner console uses the seeded seller `SELLER-EVERYSALE-CURATED` un
 
 ## Booking API v1
 
-`/api/v1` is a separate API for merchants that sell time slots through AI agents, and `/mcp` offers the same bookings as MCP tools. Both are authenticated only by API keys, which fix the tenant, the key kind (`SERVER` or `AGENT`) and the scopes; marketplace logins do not work there and API keys do not work anywhere else. Administrators issue and revoke keys at `/api/admin/api-keys`. Implemented so far: registering and searching offerings and slots, holding, listing, releasing and expiring bookings, payment links, and cancelling confirmed bookings with a full refund. A person pays on the hosted page at `/pay/{token}`; paid bookings need Temporal to be enabled. An `AGENT` key can only request a cancellation; the refund starts when a key with `cancellations:approve` approves it.
+`/api/v1` is a separate API for merchants that sell time slots through AI agents, and `/mcp` offers the same bookings as MCP tools. Both are authenticated only by API keys, which fix the tenant, the key kind (`SERVER` or `AGENT`) and the scopes; marketplace logins do not work there and API keys do not work anywhere else. Administrators issue and revoke keys, and approve or reject cancellation requests, on the "예약 관리" (bookings) screen of the web app or through `/api/admin/api-keys` and `/api/admin/bookings`. The header button shows how many requests wait; no email or text message is sent. Implemented so far: registering and searching offerings and slots, holding, listing, releasing and expiring bookings, payment links, and cancelling confirmed bookings with a full refund. A person pays on the hosted page at `/pay/{token}`; paid bookings need Temporal to be enabled. An `AGENT` key can only request a cancellation; the refund starts when an administrator or a key with `cancellations:approve` approves it.
 
-`/mcp` is a stateless MCP server with six tools: `search_slots`, `create_booking`, `create_checkout_link`, `get_booking`, `release_booking` and `request_cancellation`. It accepts MCP 2026-07-28 and the earlier versions from 2025-03-26 to 2025-11-25. Connect an agent with the server's `/mcp` address and the header `Authorization: Bearer <API key>`. Repeating `create_booking` for the same customer, slot, quantity and price returns the hold already in progress, and `request_cancellation` always waits for approval through the REST API, whichever key is used.
+`/mcp` is a stateless MCP server with six tools: `search_slots`, `create_booking`, `create_checkout_link`, `get_booking`, `release_booking` and `request_cancellation`. It accepts MCP 2026-07-28 and the earlier versions from 2025-03-26 to 2025-11-25. Connect an agent with the server's `/mcp` address and the header `Authorization: Bearer <API key>`. Repeating `create_booking` for the same customer, slot, quantity and price returns the hold already in progress, and `request_cancellation` always waits for approval on that screen or through the REST API, whichever key is used.
 
 Each key is limited in calls per minute (REST requests and MCP tool calls together) and in bookings held but not yet paid at the same time. The defaults depend on the key kind:
 

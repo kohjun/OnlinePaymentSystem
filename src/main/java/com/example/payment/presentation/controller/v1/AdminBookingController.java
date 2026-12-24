@@ -1,0 +1,80 @@
+package com.example.payment.presentation.controller.v1;
+
+import com.example.payment.application.service.booking.BookingCaller;
+import com.example.payment.application.service.booking.BookingCancellationService;
+import com.example.payment.application.service.booking.BookingQuery;
+import com.example.payment.application.service.booking.BookingService;
+import com.example.payment.application.service.booking.BookingView;
+import com.example.payment.application.service.booking.PageCursor;
+import com.example.payment.domain.model.booking.CancellationStatus;
+import com.example.payment.infrastructure.security.AuthorizationGuard;
+import com.example.payment.infrastructure.security.SecurityAuditService;
+import com.example.payment.infrastructure.tenancy.TenantContext;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 사업자가 예약 관리 화면에서 취소 요청을 보고 결정하는 주소. 화면만 쓰므로 v1 계약에는 넣지 않는다. API 키가 아니라
+ * 관리자 로그인으로 부르고, 고객사는 API 키 관리처럼 관리자가 요청한 고객사다.
+ */
+@RestController
+@RequestMapping("/api/admin/bookings")
+@RequiredArgsConstructor
+class AdminBookingController {
+
+    private static final int PAGE_SIZE = 50;
+
+    private final BookingService bookings;
+    private final BookingCancellationService cancellations;
+    private final StrictJsonReader json;
+    private final AuthorizationGuard authorizationGuard;
+    private final SecurityAuditService audit;
+
+    record CancellationSummary(long awaitingApproval) {
+    }
+
+    @GetMapping
+    BookingPageResponse list(@RequestParam(required = false) String cancellationStatus,
+                             @RequestParam(required = false) String cursor) {
+        BookingCaller operator = operator();
+        FieldErrors errors = new FieldErrors();
+        CancellationStatus status = errors.choice("cancellationStatus",
+                errors.required("cancellationStatus", cancellationStatus), CancellationStatus.class);
+        PageCursor before = errors.cursor("cursor", cursor);
+        errors.throwIfAny();
+        return BookingPageResponse.of(bookings.list(operator,
+                new BookingQuery(null, null, null, status, before, PAGE_SIZE)), true);
+    }
+
+    @GetMapping("/cancellations/summary")
+    CancellationSummary summary() {
+        return new CancellationSummary(cancellations.countAwaitingApproval(operator().tenantId()));
+    }
+
+    @PostMapping("/{bookingId}/cancellation/approve")
+    BookingResponse approve(@PathVariable String bookingId) {
+        BookingView booking = cancellations.approve(operator(), bookingId);
+        audit.recordGranted("BOOKING_CANCELLATION_APPROVED", "BOOKING", bookingId);
+        return BookingResponse.of(booking, true);
+    }
+
+    @PostMapping("/{bookingId}/cancellation/reject")
+    BookingResponse reject(@PathVariable String bookingId, @RequestBody byte[] body) {
+        BookingCaller operator = operator();
+        String reason = json.read(body, CancellationInput.Rejection.class).validated().reason();
+        BookingView booking = cancellations.reject(operator, bookingId, reason);
+        audit.recordGranted("BOOKING_CANCELLATION_REJECTED", "BOOKING", bookingId);
+        return BookingResponse.of(booking, true);
+    }
+
+    private BookingCaller operator() {
+        authorizationGuard.requireAdmin();
+        return BookingCaller.operator(TenantContext.getTenantId(), authorizationGuard.currentPrincipal().userId());
+    }
+}

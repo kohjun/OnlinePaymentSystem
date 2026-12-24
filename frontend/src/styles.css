@@ -166,6 +166,7 @@ main { width: min(1440px, 100%); margin: 0 auto; padding: 28px 32px 72px; }
   .header-actions { gap: 0; }
   .header-actions button { min-width: 34px; height: 44px; padding: 0 2px; }
   .header-actions .header-actions__admin { display: none; }
+  .header-actions:has(.header-actions__bookings) { grid-column: 1 / -1; justify-self: stretch; justify-content: space-between; }
   .hero-tile--main { min-height: 300px; }
   .hero-tile__copy strong { font-size: 24px; }
   .store-hero__side { grid-template-columns: 1fr; }
@@ -553,11 +554,32 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .admin-action--success { border-color: var(--green); color: var(--green-dark); }
 .admin-action--danger { border-color: #cfa197; color: var(--red); }
 .admin-action--neutral { color: var(--cyan); }
-.admin-action-modal > header > div span { display: block; margin-bottom: 3px; color: var(--muted); font-size: 11px; }
+.admin-action-modal header > div span { display: block; margin-bottom: 3px; color: var(--muted); font-size: 11px; }
 .admin-action-modal p { margin: 0; padding: 9px 11px; background: #f2ede6; color: var(--muted); font-size: 12px; }
 .admin-action-modal p strong { color: var(--ink); }
 .admin-action-modal footer { display: flex; justify-content: flex-end; gap: 8px; }
 .admin-action-modal footer .admin-action { min-width: 130px; }
+.booking-key-header > button { flex: 0 0 auto; }
+.booking-toolbar { display: grid; gap: 10px; margin-bottom: 14px; }
+.booking-toolbar p { margin: 0; color: var(--muted); font-size: 13px; }
+.booking-list { border-top: 2px solid var(--ink); background: var(--surface); }
+.admin-item-list.booking-list article header :is(span, small), .booking-list dt { font-size: 12px; }
+.booking-list dd { font-size: 13px; }
+.admin-item-list .booking-list__text { max-width: none; flex-basis: 100%; }
+.admin-item-list .booking-list__text dd { overflow-wrap: anywhere; white-space: pre-wrap; }
+.booking-list__inactive { background: #f6f2ec; }
+.admin-item-list .booking-list__inactive header strong { color: var(--muted); }
+.booking-more { display: flex; justify-content: center; margin-top: 16px; }
+.admin-action-modal label small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.admin-action-modal label > input:not([type="radio"], [type="checkbox"]) { width: 100%; height: 40px; border: 1px solid #c4b9aa; border-radius: 4px; background: var(--surface); padding: 8px; }
+.admin-action-modal .issued-key { font-family: ui-monospace, monospace; font-size: 12px; }
+.admin-action-modal { max-height: calc(100vh - 40px); overflow-y: auto; }
+.admin-action-modal > form { display: grid; gap: 15px; min-width: 0; }
+.admin-action-modal fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.admin-action-modal legend { margin-bottom: 8px; padding: 0; color: #615649; font-size: 12px; font-weight: 700; }
+.admin-action-modal fieldset label { display: flex; align-items: flex-start; gap: 8px; color: var(--ink); font-size: 13px; font-weight: 400; }
+.admin-action-modal fieldset input { flex: 0 0 auto; margin: 2px 0 0; }
+.admin-action-modal fieldset small { display: block; }
 .admin-audit-list { border-top: 2px solid var(--ink); background: var(--surface); }
 .admin-audit-list article { display: grid; grid-template-columns: minmax(250px, 1.2fr) minmax(160px, .7fr) minmax(190px, .8fr) minmax(220px, 1fr); align-items: center; gap: 15px; min-height: 76px; padding: 12px 15px; border-bottom: 1px solid var(--line); }
 .admin-audit-list article > div { min-width: 0; }
@@ -594,7 +616,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .modal h2 { margin: 0; font-size: 19px; }
 .modal textarea { min-height: 110px; }
 
-.toast { position: fixed; z-index: 40; right: 22px; bottom: 22px; width: min(430px, calc(100vw - 32px)); min-height: 54px; display: grid; grid-template-columns: 22px 1fr 30px; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #5a4e44; border-radius: 6px; background: #2b2622; color: white; box-shadow: 0 16px 34px rgba(0,0,0,.18); }
+.toast { position: fixed; z-index: 70; right: 22px; bottom: 22px; width: min(430px, calc(100vw - 32px)); min-height: 54px; display: grid; grid-template-columns: 22px 1fr 30px; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #5a4e44; border-radius: 6px; background: #2b2622; color: white; box-shadow: 0 16px 34px rgba(0,0,0,.18); }
 .toast--error { background: #6e2f2a; border-color: #a8695f; }
 .toast--success { background: #3d3129; border-color: #8c7660; }
 .toast button { color: inherit; }

@@ -1,10 +1,15 @@
 import type {
+  AdminBooking,
+  AdminBookingPage,
   AdminOperationsAudit,
+  ApiKey,
+  ApiKeyInput,
   AuthToken,
   AuthRuntimeConfig,
   AdminOperationsQueues,
   DistributionReadiness,
   AuctionStatus,
+  BookingCancellationStatus,
   Identity,
   InventoryInspection,
   ListingMedia,
@@ -380,6 +385,24 @@ export const api = {
   executeAdminOperation: (queue: string, itemId: string, action: string, note?: string) => request(
     `/api/admin/operations/queues/${encodeURIComponent(queue)}/items/${encodeURIComponent(itemId)}/actions/${encodeURIComponent(action)}`,
     { method: 'POST', body: JSON.stringify({ note: note || undefined, idempotencyKey: crypto.randomUUID() }) }
+  ),
+  adminBookings: (cancellationStatus: BookingCancellationStatus, cursor?: string) => request<AdminBookingPage>(
+    `/api/admin/bookings?${new URLSearchParams({ cancellationStatus, ...(cursor && { cursor }) })}`
+  ),
+  bookingCancellationSummary: () => request<{ awaitingApproval: number }>('/api/admin/bookings/cancellations/summary'),
+  approveBookingCancellation: (bookingId: string) => request<AdminBooking>(
+    `/api/admin/bookings/${encodeURIComponent(bookingId)}/cancellation/approve`, { method: 'POST' }
+  ),
+  rejectBookingCancellation: (bookingId: string, reason: string) => request<AdminBooking>(
+    `/api/admin/bookings/${encodeURIComponent(bookingId)}/cancellation/reject`,
+    { method: 'POST', body: JSON.stringify({ reason }) }
+  ),
+  apiKeys: () => request<ApiKey[]>('/api/admin/api-keys'),
+  issueApiKey: (body: ApiKeyInput) => request<ApiKey & { key: string }>('/api/admin/api-keys', {
+    method: 'POST', body: JSON.stringify(body)
+  }),
+  revokeApiKey: (apiKeyId: string) => request<ApiKey>(
+    `/api/admin/api-keys/${encodeURIComponent(apiKeyId)}/revoke`, { method: 'POST' }
   ),
   systemHealth: () => request<SystemHealth>('/api/system/health'),
   distributionReadiness: () => requestAllowing<DistributionReadiness>('/api/system/readiness', [503]),

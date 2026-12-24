@@ -15,6 +15,8 @@ vi.mock('./api', () => ({
     notificationInbox: vi.fn(),
     markNotificationRead: vi.fn(),
     tossIntentStatus: vi.fn(),
+    bookingCancellationSummary: vi.fn(),
+    adminBookings: vi.fn(),
     authConfig: vi.fn(() => Promise.resolve({ mode: 'LOCAL', scopes: [] }))
   }
 }));
@@ -103,5 +105,37 @@ describe('App virtual account notifications', () => {
 
     expect(await screen.findByRole('heading', { name: '환불 계좌 입력' })).toBeInTheDocument();
     expect(screen.getByText(/ORD-1/)).toBeInTheDocument();
+  });
+});
+
+describe('App booking administration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.events).mockResolvedValue({
+      content: [], totalElements: 0, totalPages: 0, number: 0, size: 24, first: true, last: true
+    } as never);
+    vi.mocked(api.listWishlist).mockResolvedValue([]);
+    vi.mocked(api.notificationInbox).mockResolvedValue({ unreadCount: 0, notifications: [] } as never);
+    vi.mocked(api.bookingCancellationSummary).mockResolvedValue({ awaitingApproval: 2 });
+    vi.mocked(api.adminBookings).mockResolvedValue({ items: [] });
+  });
+
+  it('tells an administrator how many cancellations wait and opens them', async () => {
+    vi.mocked(api.me).mockResolvedValue({ userId: 'U-1', customerId: 'C-1', roles: ['ADMIN'] } as never);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '예약 관리, 승인할 취소 2건' }));
+
+    expect(await screen.findByRole('heading', { name: '예약 관리' })).toBeInTheDocument();
+    expect(await screen.findByText('승인을 기다리는 취소 요청이 없습니다')).toBeInTheDocument();
+  });
+
+  it('does not offer it to or ask about it for other members', async () => {
+    vi.mocked(api.me).mockResolvedValue({ userId: 'U-1', customerId: 'C-1', roles: ['CUSTOMER'] } as never);
+    render(<App />);
+
+    expect(await screen.findByRole('button', { name: /상품 판매/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /예약 관리/ })).not.toBeInTheDocument();
+    expect(api.bookingCancellationSummary).not.toHaveBeenCalled();
   });
 });
