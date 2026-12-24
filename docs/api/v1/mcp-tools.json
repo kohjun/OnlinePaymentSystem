@@ -95,7 +95,7 @@
         "required": ["bookingId", "expectedRefundAmount"],
         "properties": {
           "bookingId": { "type": "string", "pattern": "^bkg_[0-9A-Z]{26}$" },
-          "expectedRefundAmount": { "type": "integer", "minimum": 0, "description": "Refund in KRW that you told the user. In v1 this is the booking's totalPrice." },
+          "expectedRefundAmount": { "type": "integer", "minimum": 0, "description": "Refund in KRW that you told the user, normally the booking's totalPrice. If refused with REFUND_AMOUNT_CHANGED, tell the user actualRefund and ask again before retrying." },
           "reason": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The user's reason, shown to the merchant." }
         }
       },

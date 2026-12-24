@@ -18,7 +18,9 @@ import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * {@code /api/v1/**}는 API 키로만 들어온다. 마켓의 로그인 토큰이나 목 인증은 여기서 통하지 않고,
@@ -48,15 +50,26 @@ public class ApiV1SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/bookings", "/api/v1/bookings/{bookingId}/checkout",
                                 "/api/v1/bookings/{bookingId}/release")
                         .access(scope(ApiScope.BOOKINGS_WRITE))
+                        .requestMatchers(HttpMethod.POST, "/api/v1/bookings/{bookingId}/cancellation")
+                        .access(scope(ApiScope.CANCELLATIONS_REQUEST, ApiScope.CANCELLATIONS_APPROVE))
+                        .requestMatchers(HttpMethod.POST, "/api/v1/bookings/{bookingId}/cancellation/approve",
+                                "/api/v1/bookings/{bookingId}/cancellation/reject")
+                        .access(scope(ApiScope.CANCELLATIONS_APPROVE))
                         // 권한을 정하지 않은 주소는 열리지 않는다. 새 주소는 위에 권한과 함께 추가한다.
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors.accessDeniedHandler(deniedHandler(problems, audit)))
                 .build();
     }
 
-    private static AuthorizationManager<RequestAuthorizationContext> scope(ApiScope required) {
+    /**
+     * @param required 없으면 이 권한이 필요하다고 답한다
+     * @param stronger {@code required} 대신 있어도 되는 권한
+     */
+    private static AuthorizationManager<RequestAuthorizationContext> scope(ApiScope required, ApiScope... stronger) {
+        Set<ApiScope> accepted = EnumSet.of(required, stronger);
         return (authentication, context) -> new ScopeDecision(
-                authentication.get().getPrincipal() instanceof ApiKeyPrincipal key && key.scopes().contains(required),
+                authentication.get().getPrincipal() instanceof ApiKeyPrincipal key
+                        && key.scopes().stream().anyMatch(accepted::contains),
                 required);
     }
 

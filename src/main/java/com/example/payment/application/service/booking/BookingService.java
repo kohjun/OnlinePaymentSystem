@@ -3,6 +3,7 @@ package com.example.payment.application.service.booking;
 import com.example.payment.application.service.InventoryHoldService.InsufficientInventoryException;
 import com.example.payment.domain.model.booking.Booking;
 import com.example.payment.domain.model.booking.BookingStatus;
+import com.example.payment.domain.model.booking.CancellationStatus;
 import com.example.payment.domain.repository.BookingRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -14,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** 자리 선점, 결제 링크, 조회, 해제, 만료. 돈은 움직이지 않는다. */
+/** 자리 선점, 결제 링크, 조회, 해제, 만료. 돈은 움직이지 않는다. 확정된 예약의 취소는 {@link BookingCancellationService}가 한다. */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -67,7 +68,9 @@ public class BookingService {
         List<Booking> rows = bookings.findPage(caller.tenantId(), caller.ownBookingsOnly() ? caller.apiKeyId() : "",
                 Objects.requireNonNullElse(query.customerReference(), ""),
                 Objects.requireNonNullElse(query.slotId(), ""),
-                query.status() == null, Objects.requireNonNullElse(query.status(), BookingStatus.HELD), now,
+                query.status() == null, Objects.requireNonNullElse(query.status(), BookingStatus.HELD),
+                query.cancellationStatus() == null,
+                Objects.requireNonNullElse(query.cancellationStatus(), CancellationStatus.AWAITING_APPROVAL), now,
                 before.time(), before.id(), Limit.of(query.limit() + 1));
         List<BookingView> items = rows.stream().limit(query.limit()).map(row -> BookingView.of(row, now)).toList();
         BookingView last = rows.size() > query.limit() ? items.get(items.size() - 1) : null;

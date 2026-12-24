@@ -217,6 +217,20 @@ abstract class ApiV1IntegrationTestSupport extends TestcontainersIntegrationSupp
                 .toInstant();
     }
 
+    /** 결제 결과가 나올 때까지 기다린다. */
+    protected Map<String, Object> awaitPaymentEnd(String key, String bookingId, String expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + 60_000_000_000L;
+        while (true) {
+            Map<String, Object> booking = get("/bookings/" + bookingId, key).getBody();
+            if (!"PAYMENT_PROCESSING".equals(booking.get("status")) || System.nanoTime() > deadline) {
+                assertEquals(expected, booking.get("status"));
+                return booking;
+            }
+            Thread.sleep(200);
+        }
+    }
+
     protected ResponseEntity<Map> get(String path, String key) {
         return call(HttpMethod.GET, path, key, null);
     }

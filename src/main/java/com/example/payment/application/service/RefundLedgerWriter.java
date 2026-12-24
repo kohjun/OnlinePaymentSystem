@@ -63,7 +63,8 @@ public class RefundLedgerWriter {
         RefundRecord refund = refundRepository.saveAndFlush(RefundRecord.builder().refundId(refundId)
                 .paymentId(paymentId).idempotencyKey(idempotencyKey).amount(amount).currency(payment.getCurrency())
                 .status("PROCESSING").attemptCount(1).refundAccountVersion(accountVersion).createdAt(LocalDateTime.now())
-                .sourceType(idempotencyKey.startsWith("saga-") ? "SAGA" : idempotencyKey.startsWith("order-cancel-") ? "CANCELLATION"
+                .sourceType(idempotencyKey.startsWith("saga-") ? "SAGA" : idempotencyKey.startsWith("order-cancel-")
+                        || idempotencyKey.startsWith("booking-cancel-") ? "CANCELLATION"
                         : idempotencyKey.startsWith("dispute-") ? "DISPUTE" : "ADMIN")
                 .sourceId(idempotencyKey).build());
         return new BeginResult(true, "REFUND_PROCESSING", "Refund verification started", payment, refund);

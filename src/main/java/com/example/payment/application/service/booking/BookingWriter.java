@@ -33,8 +33,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 예약을 만들고 상태를 바꾼다. 메서드 하나가 트랜잭션 하나이며 예약과 재고 선점을 함께 바꾼다. 결제의 시작과 결과만
- * {@link BookingPaymentWriter}가 적고, 그 밖의 클래스는 예약 상태를 바꾸지 않는다.
+ * 예약을 만들고 상태를 바꾼다. 메서드 하나가 트랜잭션 하나이며 예약과 재고 선점을 함께 바꾼다. 결제의 시작과 결과는
+ * {@link BookingPaymentWriter}가, 확정된 뒤의 취소는 {@link BookingCancellationWriter}가 적고, 그 밖의 클래스는 예약
+ * 상태를 바꾸지 않는다.
  *
  * 잠그는 순서는 시간, 예약, 선점, 결제 의도, 재고다. {@link BookingCatalogService#putSlot}도 시간, 재고 순으로 잠근다.
  */
@@ -213,9 +214,9 @@ class BookingWriter {
         return new ApiProblemException(ApiErrorCode.BOOKING_NOT_FOUND, "결제 링크를 찾을 수 없습니다.");
     }
 
-    private static ApiProblemException invalidState(Booking booking, String detail) {
+    static ApiProblemException invalidState(Booking booking, String detail) {
         return new ApiProblemException(ApiErrorCode.INVALID_BOOKING_STATE, detail,
-                Map.of("bookingStatus", booking.getStatus()));
+                Map.of("bookingStatus", booking.isLapsedAt(now()) ? BookingStatus.EXPIRED : booking.getStatus()));
     }
 
     static ApiProblemException expired(Booking booking) {

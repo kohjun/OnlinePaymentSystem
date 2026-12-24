@@ -1,6 +1,6 @@
 # v1 API와 MCP 도구 설계
 
-상태: 설계 확정(2026-12-23). 3단계(결제 링크와 결제 페이지)까지 구현했다.
+상태: 설계 확정(2026-12-23). 4단계(취소 요청, 승인, 환불)까지 구현했다.
 작성일: 2026-12-22
 
 | 파일 | 내용 |
@@ -67,7 +67,8 @@ stateDiagram-v2
     CONFIRMED --> CANCELLED: 환불 완료
 ```
 
-상태는 `bookings` 행에 저장하고, 결제 전은 `BookingWriter`, 결제가 시작된 뒤는 `BookingPaymentWriter`에서만 바꾼다. 기존 엔진의
+상태는 `bookings` 행에 저장하고, 결제 전은 `BookingWriter`, 결제가 시작된 뒤는 `BookingPaymentWriter`, 확정된 뒤의 취소는
+`BookingCancellationWriter`에서만 바꾼다. 기존 엔진의
 상태와는 다음과 같이 대응한다.
 
 | 공개 상태 | 기존 엔진의 상태 |
@@ -153,7 +154,7 @@ stateDiagram-v2
 | 결제 의도 | 예약의 결제 의도는 `BookingWriter`가 만들고 기한은 예약의 `expiresAt`을 따름(3단계). 승인과 복구는 마켓과 같은 코드를 씀 | 없음 |
 | 만료 | `BookingExpiryJob`이 `HELD`와 `AWAITING_PAYMENT`를 5초 간격으로 정리함. 결제 의도도 함께 취소함(3단계) | 없음 |
 | 지정 좌석 | `inventory_reservations`의 좌석 한 칸으로만 막아, 선점 한 건에 좌석 하나만 묶을 수 있음 | `booking_units`를 선점과 같은 트랜잭션에 쓰고, 활성 상태의 (시간, 좌석)에 유일 제약 |
-| 취소 | `OrderCancellationService`와 재고 복원이 `MarketplaceOrder`에 의존 | `RefundCoordinator`를 재사용하는 예약 취소 서비스와 재고 복원 경로 |
+| 취소 | `BookingCancellationService`가 `RefundCoordinator`와 `InventoryRestorationService`를 재사용함. 끊긴 환불은 `RefundRecoveryService`가 이어 받음(4단계) | 없음 |
 | 멱등성 | 예약 요청은 `booking_idempotency_keys`에 고객사별로 저장(2단계). 결제 의도의 키는 `bookingId`로, 워크플로 번호는 결제 의도 번호로 만듦(3단계) | 없음 |
 | 고객사 구분 | v1 테이블과 `payment_idempotencies`에만 `tenant_id`가 있음 | 새 테이블은 처음부터 `tenant_id`를 넣고 유일 제약에도 포함 |
 | 인증 | `/api/v1/**`는 API 키 전용 필터 체인을 씀(1단계) | `/mcp`에도 같은 키 인증을 적용 |
@@ -169,7 +170,7 @@ v1에서 환불된 좌석을 다시 팔려면 이 규칙을 따로 정해야 한
 | 1 (구현함) | API 키, 예약 상품·시간 등록과 조회 | 권한이 없는 키와 다른 고객사의 키가 거절된다 (`ApiV1CatalogIntegrationTest`) |
 | 2 (구현함) | 선점, 조회, 해제, 만료 | 동시 요청에서 정원을 넘지 않고, 같은 멱등키가 예약을 하나만 만든다 (`ApiV1BookingIntegrationTest`) |
 | 3 (구현함) | 결제 페이지와 결제 링크 | 승인 응답이 끊겨도 이중 결제 없이 `CONFIRMED` 또는 `PAYMENT_FAILED`로 끝난다 (`ApiV1CheckoutPaymentIntegrationTest`) |
-| 4 | 취소 요청, 승인, 환불 | AGENT 키로는 어떤 순서로 호출해도 환불이 시작되지 않는다 |
+| 4 (구현함) | 취소 요청, 승인, 환불 | AGENT 키로는 어떤 순서로 호출해도 환불이 시작되지 않는다 (`ApiV1CancellationIntegrationTest`) |
 | 5 | MCP 도구 6개 | 실제 에이전트가 검색부터 확정까지 진행하고, 반복 호출해도 예약이 하나다 |
 
 지정 좌석은 뒤에 추가한다. 그동안 `ASSIGNED` 시간 등록과 `unitIds`가 있는 예약은 `VALIDATION_FAILED`로 거절한다.
@@ -189,11 +190,24 @@ v1에서 환불된 좌석을 다시 팔려면 이 규칙을 따로 정해야 한
 - 재고 선점의 고객 칸에는 `customer.reference` 대신 `bookingId`를 넣는다. 마켓 회원 번호와 같은 값이 들어와도 마켓에서 그
   회원의 예약으로 취급되지 않는다.
 
+취소 구현에서 지키는 규칙:
+
+- 취소 요청은 `booking_cancellations`에 요청마다 한 행으로 남기고, 예약은 가장 최근의 요청을 가리킨다. 거절되거나 실패한 요청을
+  고쳐 쓰지 않으므로 누가 요청하고 누가 결정했는지가 남는다.
+- 환불은 승인을 저장한 뒤에만 요청한다. `PROCESSING`인 행에는 승인한 키가 반드시 있다(DB 제약).
+- 환불 멱등키는 취소 요청 번호로 만든다. 요청 하나는 여러 번 처리해도 한 번만 환불하고, 결제사가 거절한 뒤의 새 요청은 새 키를 쓴다.
+  새 환불이 생기면 거절된 환불은 더 조회하지 않아 거절된 기록이 그대로 남는다.
+- 환불을 요청하기 전에 결제를 조회한다. 조회가 안 되면 환불 기록을 만들지 않고 복구 작업이 다시 시도한다. 기록을 만든 뒤에 결과를
+  모르게 되면 다시 요청하지 않고 조회만 한다([결제 복구 ADR](../../adr/payment-recovery.md)). 취소 요청이 결제사에 닿지 않았다면
+  `PROCESSING`으로 남으므로, 사업자가 결제사 화면에서 환불해야 끝난다.
+- 예약의 `CANCELLED`, 주문의 `REFUNDED`, 재고 복원은 한 트랜잭션에서 저장한다. 시작 시각이 지난 예약도 자리는 돌려놓는다.
+- 결제사 화면이나 관리자 화면에서 전액 환불한 예약도 `CANCELLED`로 끝낸다. 일부만 환불했으면 `CONFIRMED`를 유지하고, 남은 금액이
+  다음 취소의 환불액이 된다.
+- 고객이나 에이전트가 적은 사유는 결제사에 보내지 않는다.
+
 다음 단계에서 지킬 것:
 
 - 새 주소는 `ApiV1SecurityConfig`에 권한과 함께 등록한다. 등록하지 않은 주소는 어떤 키로도 열리지 않는다.
-- 4단계에서 `CANCELLED`의 `nextAction`을 정한다. 지금 `NextAction`은 이 상태를 만나면 오류를 낸다.
-- 무료 예약은 주문과 결제 기록이 없다. 취소할 때 환불 없이 재고만 되돌리는 경로가 필요하다.
 - 키별 호출 수와 결제 전 예약 수의 상한(`ACTIVE_BOOKING_LIMIT`)은 아직 없다. 첫 고객의 규모를 보고 정하며, 외부 에이전트에 키를
   주기 전에 넣어야 한다. 그전에는 키 하나가 한 시간의 자리를 모두 잡을 수 있다.
 

@@ -4,7 +4,10 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -87,6 +90,11 @@ public class Booking {
     @Column(name = "customer_phone")
     private String customerPhone;
 
+    /** 가장 최근의 취소 요청. 거절되거나 환불에 실패한 요청도 다시 요청할 때까지 남는다. */
+    @OneToOne(fetch = FetchType.EAGER)
+    @JoinColumn(name = "cancellation_id")
+    private BookingCancellation cancellation;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -123,8 +131,40 @@ public class Booking {
         moveTo(BookingStatus.CONFIRMED, now);
     }
 
+    /** 결제한 금액을 모두 돌려준 뒤라 진행 중이던 취소도 함께 끝난다. */
     public void failPayment(Instant now) {
+        if (cancellation != null && cancellation.getStatus().isPending()) {
+            cancellation.complete(cancellation.getRefundAmount(), now);
+        }
         moveTo(BookingStatus.PAYMENT_FAILED, now);
+    }
+
+    public void requestCancellation(BookingCancellation requested, Instant now) {
+        cancellation = requested;
+        updatedAt = now;
+    }
+
+    /** 이때부터 환불을 시작할 수 있다. */
+    public void approveCancellation(String apiKeyId, Instant now) {
+        cancellation.approve(apiKeyId, now);
+        updatedAt = now;
+    }
+
+    public void rejectCancellation(String apiKeyId, String reason, Instant now) {
+        cancellation.reject(apiKeyId, reason, now);
+        updatedAt = now;
+    }
+
+    /** 결제사가 환불을 거절했다. 예약은 그대로 유효하다. */
+    public void failCancellation(Instant now) {
+        cancellation.fail(now);
+        updatedAt = now;
+    }
+
+    /** 환불이 끝났다. */
+    public void cancel(long refunded, Instant now) {
+        cancellation.complete(refunded, now);
+        moveTo(BookingStatus.CANCELLED, now);
     }
 
     public void release(Instant now) {

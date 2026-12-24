@@ -5,9 +5,10 @@ import com.example.payment.domain.model.booking.Booking;
 /**
  * 예약 API를 부른 쪽. 값은 API 키에서만 나온다.
  *
- * @param ownBookingsOnly 자기가 만든 예약만 다룰 수 있으면 true. 볼 수 없는 예약은 없는 것과 같게 응답한다.
+ * @param ownBookingsOnly       자기가 만든 예약만 다룰 수 있으면 true. 볼 수 없는 예약은 없는 것과 같게 응답한다.
+ * @param approvesCancellations 취소를 승인할 수 있으면 true. 이 키가 요청한 취소는 승인을 기다리지 않는다.
  */
-public record BookingCaller(String tenantId, String apiKeyId, boolean ownBookingsOnly) {
+public record BookingCaller(String tenantId, String apiKeyId, boolean ownBookingsOnly, boolean approvesCancellations) {
 
     boolean canSee(Booking booking) {
         return booking.getTenantId().equals(tenantId)

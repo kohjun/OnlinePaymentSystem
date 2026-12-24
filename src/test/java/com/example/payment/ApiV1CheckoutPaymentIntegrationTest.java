@@ -249,14 +249,6 @@ class ApiV1CheckoutPaymentIntegrationTest extends ApiV1IntegrationTestSupport {
     }
 
     private Map<String, Object> awaitEnd(String expected) throws InterruptedException {
-        long deadline = System.nanoTime() + 60_000_000_000L;
-        while (true) {
-            Map<String, Object> booking = get("/bookings/" + bookingId, agent).getBody();
-            if (!"PAYMENT_PROCESSING".equals(booking.get("status")) || System.nanoTime() > deadline) {
-                assertEquals(expected, booking.get("status"));
-                return booking;
-            }
-            Thread.sleep(200);
-        }
+        return awaitPaymentEnd(agent, bookingId, expected);
     }
 }

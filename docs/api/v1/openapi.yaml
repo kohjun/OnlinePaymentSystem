@@ -5,7 +5,7 @@ info:
   summary: 좌석·시간 예약을 선점하고, 사람이 결제하고, 확정하거나 취소하는 API
   description: |
     AI 에이전트가 예약을 잡고 사람이 결제하도록 설계한 API다. 설계 근거와 기존 코드와의 연결은
-    [design.md](./design.md)에 있다. 이 파일이 v1 계약의 원본이다. 취소와 지정 좌석은 아직 구현되지 않았다.
+    [design.md](./design.md)에 있다. 이 파일이 v1 계약의 원본이다. 지정 좌석은 아직 구현되지 않았다.
 
     **기본 흐름**
 
@@ -512,8 +512,10 @@ paths:
           사업자가 승인해야 환불된다.
         - `cancellations:approve` 권한이 있는 키의 요청은 바로 환불을 시작하며 `refundableUntil`이
           지나도 가능하다. 그 밖의 키는 기한이 지나면 `CANCELLATION_WINDOW_CLOSED`를 받는다.
-        - 이미 진행 중이거나 완료된 취소가 있으면 새로 만들지 않고 그 상태를 돌려준다. `REJECTED`나
-          `FAILED` 뒤에는 다시 요청할 수 있다.
+        - 이미 진행 중이거나 완료된 취소가 있으면 새로 만들지 않고 그 상태를 돌려준다. 승인 권한이 있는
+          키가 불러도 기다리는 요청을 승인하지 않으며, 승인은 `/cancellation/approve`로 한다.
+        - `REJECTED`나 `FAILED` 뒤에는 다시 요청할 수 있다. 이전 승인은 이어지지 않는다.
+        - 결제한 금액이 없는 예약은 `expectedRefund`를 0으로 보낸다. 승인되면 바로 취소된다.
 
         필요한 권한은 `cancellations:request` 또는 `cancellations:approve`.
       requestBody:
@@ -553,6 +555,7 @@ paths:
       summary: 취소 요청 승인
       description: |
         `AWAITING_APPROVAL` 요청을 승인하고 환불을 시작한다. 이미 승인된 요청은 현재 상태를 돌려준다.
+        결제사의 응답을 받지 못하면 `PROCESSING`으로 답하고, 결과가 확인되면 상태가 바뀐다. 다시 승인하지 않는다.
         필요한 권한은 `cancellations:approve`이며 AGENT 키에는 줄 수 없다.
       responses:
         '200': { $ref: '#/components/responses/CancellationSettled' }
@@ -588,6 +591,7 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 200
+                  pattern: '\S'
                   description: 고객에게 전달할 수 있는 거절 사유
       responses:
         '200': { $ref: '#/components/responses/CancellationSettled' }
@@ -942,7 +946,11 @@ components:
               type: string
               format: uri
               description: 사람이 직접 열어야 하는 결제 페이지. 예약 당사자에게만 전달한다.
-        cancellation: { $ref: '#/components/schemas/Cancellation' }
+        cancellation:
+          description: |
+            가장 최근의 취소 요청. 요청한 적이 없으면 없다. 사업자가 결제사 화면 등 이 API 밖에서 전액
+            환불하면 요청이 없었어도 `COMPLETED`로 생기고 예약은 `CANCELLED`가 된다.
+          $ref: '#/components/schemas/Cancellation'
         nextAction: { $ref: '#/components/schemas/NextAction' }
         pollAfterSeconds:
           type: integer
@@ -967,14 +975,15 @@ components:
         expectedRefund:
           description: 고객에게 안내한 환불액. 실제 환불액과 다르면 `REFUND_AMOUNT_CHANGED`로 거절한다.
           $ref: '#/components/schemas/Money'
-        reason: { type: string, minLength: 1, maxLength: 200 }
+        reason: { type: string, minLength: 1, maxLength: 200, pattern: '\S' }
     CancellationStatus:
       type: string
       enum: [AWAITING_APPROVAL, PROCESSING, COMPLETED, REJECTED, FAILED]
       description: |
         - `AWAITING_APPROVAL`: 사업자 승인 대기. 환불되지 않았다.
         - `PROCESSING`: 환불을 요청했거나 결과를 확인하는 중
-        - `COMPLETED`: 환불 완료. 예약은 `CANCELLED`가 된다.
+        - `COMPLETED`: 환불 완료. 예약은 `CANCELLED`가 된다. 드물게 취소를 기다리는 동안 결제 자체가 되돌려지면
+          `PAYMENT_FAILED`가 된다.
         - `REJECTED`: 사업자가 거절함. 예약은 유효하다.
         - `FAILED`: 결제사가 환불을 거절함. 예약은 유효하다.
     Cancellation:
@@ -982,7 +991,9 @@ components:
       required: [status, refund, requestedAt]
       properties:
         status: { $ref: '#/components/schemas/CancellationStatus' }
-        refund: { $ref: '#/components/schemas/Money' }
+        refund:
+          description: 돌려줄 금액. `COMPLETED`이면 돌려준 금액
+          $ref: '#/components/schemas/Money'
         reason: { type: string }
         rejectionReason: { type: string }
         requestedAt: { type: string, format: date-time }

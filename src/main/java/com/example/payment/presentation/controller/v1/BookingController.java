@@ -3,6 +3,7 @@ package com.example.payment.presentation.controller.v1;
 import com.example.payment.application.service.booking.ApiErrorCode;
 import com.example.payment.application.service.booking.ApiProblemException;
 import com.example.payment.application.service.booking.BookingCaller;
+import com.example.payment.application.service.booking.BookingCancellationService;
 import com.example.payment.application.service.booking.BookingQuery;
 import com.example.payment.application.service.booking.BookingRequest;
 import com.example.payment.application.service.booking.BookingService;
@@ -10,10 +11,12 @@ import com.example.payment.application.service.booking.BookingView;
 import com.example.payment.application.service.booking.CreatedBooking;
 import com.example.payment.application.service.booking.PageCursor;
 import com.example.payment.domain.model.api.ApiKeyKind;
+import com.example.payment.domain.model.api.ApiScope;
 import com.example.payment.domain.model.booking.BookingStatus;
 import com.example.payment.domain.model.booking.CancellationStatus;
 import com.example.payment.infrastructure.security.apikey.ApiKeyPrincipal;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,7 +29,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/bookings")
@@ -37,6 +39,7 @@ class BookingController {
     private static final String IDEMPOTENCY_REPLAYED = "Idempotency-Replayed";
 
     private final BookingService bookings;
+    private final BookingCancellationService cancellations;
     private final StrictJsonReader json;
 
     @PostMapping
@@ -75,12 +78,8 @@ class BookingController {
         errors.range("limit", limit, 1, 50);
         PageCursor before = errors.cursor("cursor", cursor);
         errors.throwIfAny();
-        if (cancellation != null) {
-            // 취소 요청은 아직 받지 않으므로 취소 상태가 있는 예약이 없다.
-            return new BookingPageResponse(List.of(), null);
-        }
         return BookingPageResponse.of(bookings.list(caller(key),
-                new BookingQuery(customerReference, slotId, bookingStatus, before, limit)), showsContact(key));
+                new BookingQuery(customerReference, slotId, bookingStatus, cancellation, before, limit)), showsContact(key));
     }
 
     @GetMapping("/{bookingId}")
@@ -98,6 +97,33 @@ class BookingController {
         return respond(key, bookings.release(caller(key), bookingId));
     }
 
+    @PostMapping("/{bookingId}/cancellation")
+    ResponseEntity<BookingResponse> requestCancellation(@AuthenticationPrincipal ApiKeyPrincipal key,
+                                                        @PathVariable String bookingId, @RequestBody byte[] body) {
+        CancellationInput input = json.read(body, CancellationInput.class).validated();
+        return cancellation(key, cancellations.request(caller(key), bookingId, input.expectedRefund().amount(),
+                input.reason()));
+    }
+
+    @PostMapping("/{bookingId}/cancellation/approve")
+    ResponseEntity<BookingResponse> approveCancellation(@AuthenticationPrincipal ApiKeyPrincipal key,
+                                                        @PathVariable String bookingId) {
+        return cancellation(key, cancellations.approve(caller(key), bookingId));
+    }
+
+    @PostMapping("/{bookingId}/cancellation/reject")
+    ResponseEntity<BookingResponse> rejectCancellation(@AuthenticationPrincipal ApiKeyPrincipal key,
+                                                       @PathVariable String bookingId, @RequestBody byte[] body) {
+        String reason = json.read(body, CancellationInput.Rejection.class).validated().reason();
+        return cancellation(key, cancellations.reject(caller(key), bookingId, reason));
+    }
+
+    /** 승인이나 환불 결과를 더 기다려야 하면 202로 답한다. */
+    private ResponseEntity<BookingResponse> cancellation(ApiKeyPrincipal key, BookingView booking) {
+        return ResponseEntity.status(booking.cancellation().status().isPending() ? HttpStatus.ACCEPTED : HttpStatus.OK)
+                .body(respond(key, booking));
+    }
+
     private BookingResponse respond(ApiKeyPrincipal key, BookingView booking) {
         return BookingResponse.of(booking, showsContact(key));
     }
@@ -107,6 +133,7 @@ class BookingController {
     }
 
     private BookingCaller caller(ApiKeyPrincipal key) {
-        return new BookingCaller(key.tenantId(), key.apiKeyId(), key.kind() == ApiKeyKind.AGENT);
+        return new BookingCaller(key.tenantId(), key.apiKeyId(), key.kind() == ApiKeyKind.AGENT,
+                key.scopes().contains(ApiScope.CANCELLATIONS_APPROVE));
     }
 }

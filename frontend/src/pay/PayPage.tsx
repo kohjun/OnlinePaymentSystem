@@ -21,7 +21,7 @@ const GUIDES: Partial<Record<PayStatus, string>> = {
   PAYMENT_FAILED: '자리는 반환됐습니다. 빠져나간 금액이 있었다면 모두 환불됐습니다. 예약하려면 처음부터 다시 진행해 주세요.',
   EXPIRED: '자리가 반환됐고 결제된 금액은 없습니다. 예약하려면 처음부터 다시 진행해 주세요.',
   RELEASED: '결제하기 전에 취소됐고 결제된 금액은 없습니다.',
-  CANCELLED: '환불이 끝난 예약입니다.'
+  CANCELLED: '결제한 금액이 있었다면 모두 환불됐습니다.'
 };
 
 function tokenFromPath() {
