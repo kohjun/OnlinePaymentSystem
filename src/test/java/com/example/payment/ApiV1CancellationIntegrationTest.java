@@ -121,6 +121,9 @@ class ApiV1CancellationIntegrationTest extends ApiV1IntegrationTestSupport {
 
         // 다시 요청해도 새로 만들지 않는다. 금액이 틀려도 이미 받은 요청의 상태를 알려준다.
         assertEquals(requested.getBody(), request(agent, bookingId, 1, "다른 사유").getBody());
+        // 승인할 수 있는 키가 요청 주소를 불러도 승인한 것으로 보지 않는다.
+        assertEquals(cancellation, cancellation(request(server, bookingId, 1, null)));
+        assertNotRefunded(bookingId);
         assertEquals(List.of(bookingId), listed(server, "AWAITING_APPROVAL"));
         assertEquals(List.of(bookingId), listed(agent, "AWAITING_APPROVAL"));
         assertEquals(List.of(), listed(server, "COMPLETED"));
