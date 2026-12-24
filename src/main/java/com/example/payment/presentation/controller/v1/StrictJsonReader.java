@@ -46,6 +46,11 @@ class StrictJsonReader {
                 .build();
     }
 
+    /** MCP 도구의 인자처럼 이미 읽은 JSON 객체에도 같은 검사를 한다. */
+    <T> T read(Map<String, Object> object, Class<T> type) {
+        return read(mapper.writeValueAsBytes(object), type);
+    }
+
     <T> T read(byte[] body, Class<T> type) {
         try {
             T value = mapper.readValue(body, type);

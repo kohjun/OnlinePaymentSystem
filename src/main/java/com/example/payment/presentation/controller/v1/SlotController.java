@@ -2,8 +2,6 @@ package com.example.payment.presentation.controller.v1;
 
 import com.example.payment.application.service.booking.BookingCatalogService;
 import com.example.payment.application.service.booking.BookingCatalogService.Registration;
-import com.example.payment.application.service.booking.PageCursor;
-import com.example.payment.application.service.booking.SlotQuery;
 import com.example.payment.application.service.booking.SlotView;
 import com.example.payment.infrastructure.security.apikey.ApiKeyPrincipal;
 import lombok.RequiredArgsConstructor;
@@ -18,8 +16,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -27,10 +23,6 @@ import java.util.Map;
 @RequestMapping("/api/v1/slots")
 @RequiredArgsConstructor
 class SlotController {
-
-    private static final Duration DEFAULT_PERIOD = Duration.ofDays(30);
-    private static final Duration MAX_PERIOD = Duration.ofDays(90);
-    private static final int MAX_QUERY_LENGTH = 100;
 
     private final BookingCatalogService catalog;
     private final StrictJsonReader json;
@@ -45,19 +37,11 @@ class SlotController {
                           @RequestParam(required = false) String cursor,
                           @RequestParam(defaultValue = "20") Integer limit) {
         FieldErrors errors = new FieldErrors();
-        errors.externalId("offeringId", offeringId);
-        errors.nonBlankText("q", q, MAX_QUERY_LENGTH);
-        errors.range("minAvailable", minAvailable, 1, 100);
+        errors.nonBlankText("q", q, SlotSearch.MAX_QUERY_LENGTH);
+        errors.range("minAvailable", minAvailable, 1, SlotSearch.MAX_PARTY_SIZE);
         errors.range("limit", limit, 1, 50);
-        Instant start = from != null ? errors.time("from", from) : Instant.now();
-        Instant end = to != null ? errors.time("to", to) : start != null ? start.plus(DEFAULT_PERIOD) : null;
-        if (start != null && end != null && (end.isBefore(start) || end.isAfter(start.plus(MAX_PERIOD)))) {
-            errors.add("to", "from보다 앞설 수 없고 from에서 90일까지 지정할 수 있습니다.");
-        }
-        PageCursor after = errors.cursor("cursor", cursor);
-        errors.throwIfAny();
         return SlotPageResponse.of(catalog.bookableSlots(key.tenantId(),
-                new SlotQuery(offeringId, q, start, end, minAvailable, after, limit)));
+                SlotSearch.query(errors, offeringId, q, from, to, minAvailable, cursor, limit)));
     }
 
     @GetMapping("/{slotId}")

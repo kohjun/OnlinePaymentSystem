@@ -434,9 +434,11 @@ The desktop partner console uses the seeded seller `SELLER-EVERYSALE-CURATED` un
 
 ## Booking API v1
 
-`/api/v1` is a separate API for merchants that sell time slots through AI agents. It is authenticated only by API keys, which fix the tenant, the key kind (`SERVER` or `AGENT`) and the scopes; marketplace logins do not work there and API keys do not work anywhere else. Administrators issue and revoke keys at `/api/admin/api-keys`. Implemented so far: registering and searching offerings and slots, holding, listing, releasing and expiring bookings, payment links, and cancelling confirmed bookings with a full refund. A person pays on the hosted page at `/pay/{token}`; paid bookings need Temporal to be enabled. An `AGENT` key can only request a cancellation; the refund starts when a key with `cancellations:approve` approves it. MCP tools are not available yet.
+`/api/v1` is a separate API for merchants that sell time slots through AI agents, and `/mcp` offers the same bookings as MCP tools. Both are authenticated only by API keys, which fix the tenant, the key kind (`SERVER` or `AGENT`) and the scopes; marketplace logins do not work there and API keys do not work anywhere else. Administrators issue and revoke keys at `/api/admin/api-keys`. Implemented so far: registering and searching offerings and slots, holding, listing, releasing and expiring bookings, payment links, and cancelling confirmed bookings with a full refund. A person pays on the hosted page at `/pay/{token}`; paid bookings need Temporal to be enabled. An `AGENT` key can only request a cancellation; the refund starts when a key with `cancellations:approve` approves it.
 
-See the [design and stage plan](docs/api/v1/design.md) and the [OpenAPI contract](docs/api/v1/openapi.yaml).
+`/mcp` is a stateless MCP server with six tools: `search_slots`, `create_booking`, `create_checkout_link`, `get_booking`, `release_booking` and `request_cancellation`. It accepts MCP 2026-07-28 and the earlier versions from 2025-03-26 to 2025-11-25. Connect an agent with the server's `/mcp` address and the header `Authorization: Bearer <API key>`. Repeating `create_booking` for the same customer, slot, quantity and price returns the hold already in progress, and `request_cancellation` always waits for approval through the REST API, whichever key is used. There are no per-key call limits yet, so do not give keys to agents you do not run.
+
+See the [design and stage plan](docs/api/v1/design.md), the [OpenAPI contract](docs/api/v1/openapi.yaml) and the [MCP tools](docs/api/v1/mcp-tools.json).
 
 ## Tests
 

@@ -22,18 +22,25 @@ record CreateBookingInput(
     }
 
     BookingRequest toRequest(FieldErrors errors) {
+        String reference = errors.required("customer", customer) != null
+                ? errors.customerReference("customer.reference",
+                        errors.required("customer.reference", customer.reference()))
+                : null;
+        Long expected = expectedTotal != null ? errors.krw("expectedTotal", expectedTotal, Long.MAX_VALUE) : null;
+        return request(errors, slotId, quantity, unitIds, reference, expected, holdMinutes);
+    }
+
+    /** REST와 MCP에서 이름이 같은 필드를 검사하고 요청을 만든다. 이름이 다른 고객과 금액은 부르는 쪽이 먼저 검사한다. */
+    static BookingRequest request(FieldErrors errors, String slotId, Integer quantity, List<String> unitIds,
+                                  String customerReference, Long expectedTotal, Integer holdMinutes) {
         errors.externalId("slotId", errors.required("slotId", slotId));
         errors.range("quantity", errors.required("quantity", quantity), 1, MAX_QUANTITY);
         if (unitIds != null) {
             errors.add("unitIds", "지정 좌석은 아직 지원하지 않습니다. unitIds를 빼고 보내세요.");
         }
-        if (errors.required("customer", customer) != null) {
-            errors.customerReference("customer.reference", errors.required("customer.reference", customer.reference()));
-        }
-        Long expected = expectedTotal != null ? errors.krw("expectedTotal", expectedTotal, Long.MAX_VALUE) : null;
         errors.range("holdMinutes", holdMinutes, MIN_HOLD_MINUTES, MAX_HOLD_MINUTES);
         errors.throwIfAny();
-        return new BookingRequest(slotId, quantity, customer.reference(), expected,
+        return new BookingRequest(slotId, quantity, customerReference, expectedTotal,
                 holdMinutes != null ? holdMinutes : DEFAULT_HOLD_MINUTES);
     }
 }

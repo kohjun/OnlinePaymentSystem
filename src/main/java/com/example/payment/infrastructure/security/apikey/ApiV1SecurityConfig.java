@@ -18,12 +18,10 @@ import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 
-import java.util.EnumSet;
 import java.util.Map;
-import java.util.Set;
 
 /**
- * {@code /api/v1/**}는 API 키로만 들어온다. 마켓의 로그인 토큰이나 목 인증은 여기서 통하지 않고,
+ * {@code /api/v1/**}와 {@code /mcp}는 API 키로만 들어온다. 마켓의 로그인 토큰이나 목 인증은 여기서 통하지 않고,
  * API 키는 마켓 API에서 통하지 않는다.
  */
 @Configuration
@@ -33,7 +31,7 @@ public class ApiV1SecurityConfig {
     @Order(1)
     SecurityFilterChain apiV1SecurityFilterChain(HttpSecurity http, ApiKeyService apiKeys, ApiProblemWriter problems,
                                                  SecurityAuditService audit) throws Exception {
-        return http.securityMatcher("/api/v1/**")
+        return http.securityMatcher("/api/v1/**", "/mcp")
                 .csrf(AbstractHttpConfigurer::disable)
                 // 키를 브라우저에 두지 않으므로 다른 출처의 호출을 허용하지 않는다.
                 .cors(AbstractHttpConfigurer::disable)
@@ -51,26 +49,21 @@ public class ApiV1SecurityConfig {
                                 "/api/v1/bookings/{bookingId}/release")
                         .access(scope(ApiScope.BOOKINGS_WRITE))
                         .requestMatchers(HttpMethod.POST, "/api/v1/bookings/{bookingId}/cancellation")
-                        .access(scope(ApiScope.CANCELLATIONS_REQUEST, ApiScope.CANCELLATIONS_APPROVE))
+                        .access(scope(ApiScope.CANCELLATIONS_REQUEST))
                         .requestMatchers(HttpMethod.POST, "/api/v1/bookings/{bookingId}/cancellation/approve",
                                 "/api/v1/bookings/{bookingId}/cancellation/reject")
                         .access(scope(ApiScope.CANCELLATIONS_APPROVE))
+                        // 도구마다 필요한 권한이 달라 McpTools가 확인한다.
+                        .requestMatchers("/mcp").authenticated()
                         // 권한을 정하지 않은 주소는 열리지 않는다. 새 주소는 위에 권한과 함께 추가한다.
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors.accessDeniedHandler(deniedHandler(problems, audit)))
                 .build();
     }
 
-    /**
-     * @param required 없으면 이 권한이 필요하다고 답한다
-     * @param stronger {@code required} 대신 있어도 되는 권한
-     */
-    private static AuthorizationManager<RequestAuthorizationContext> scope(ApiScope required, ApiScope... stronger) {
-        Set<ApiScope> accepted = EnumSet.of(required, stronger);
+    private static AuthorizationManager<RequestAuthorizationContext> scope(ApiScope required) {
         return (authentication, context) -> new ScopeDecision(
-                authentication.get().getPrincipal() instanceof ApiKeyPrincipal key
-                        && key.scopes().stream().anyMatch(accepted::contains),
-                required);
+                authentication.get().getPrincipal() instanceof ApiKeyPrincipal key && key.allows(required), required);
     }
 
     private static AccessDeniedHandler deniedHandler(ApiProblemWriter problems, SecurityAuditService audit) {

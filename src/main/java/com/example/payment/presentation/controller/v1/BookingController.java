@@ -128,11 +128,11 @@ class BookingController {
         return BookingResponse.of(booking, showsContact(key));
     }
 
-    private boolean showsContact(ApiKeyPrincipal key) {
+    static boolean showsContact(ApiKeyPrincipal key) {
         return key.kind() == ApiKeyKind.SERVER;
     }
 
-    private BookingCaller caller(ApiKeyPrincipal key) {
+    static BookingCaller caller(ApiKeyPrincipal key) {
         return new BookingCaller(key.tenantId(), key.apiKeyId(), key.kind() == ApiKeyKind.AGENT,
                 key.scopes().contains(ApiScope.CANCELLATIONS_APPROVE));
     }

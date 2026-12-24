@@ -35,6 +35,19 @@ public class BookingService {
     }
 
     public CreatedBooking create(BookingCaller caller, String idempotencyKey, BookingRequest request) {
+        return hold(caller, Objects.requireNonNull(idempotencyKey), request);
+    }
+
+    /**
+     * 멱등키가 없는 MCP의 예약. 이 고객이 같은 수량과 금액으로 이미 진행 중인 예약이 있으면 새로 만들지 않고 그 예약을 돌려준다.
+     */
+    public BookingView createOrResume(BookingCaller caller, BookingRequest request) {
+        BookingView booking = hold(caller, null, request).booking();
+        // 찾는 사이에 기한이 지났으면 그 선점을 풀고 새로 잡는다.
+        return booking.status() == BookingStatus.EXPIRED ? hold(caller, null, request).booking() : booking;
+    }
+
+    private CreatedBooking hold(BookingCaller caller, String idempotencyKey, BookingRequest request) {
         // 만료 작업을 기다리지 않고 이 시간에 묶인 지난 선점부터 푼다. 같은 고객이 만료 직후 다시 예약할 수 있어야 한다.
         expireEach(bookings.findLapsedInSlot(caller.tenantId(), request.slotId(), Instant.now()));
         for (int attempt = 1; ; attempt++) {

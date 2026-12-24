@@ -25,6 +25,7 @@ final class FieldErrors {
     private static final Pattern RFC_3339 = Pattern.compile(
             "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})");
     private static final Pattern CUSTOMER_REFERENCE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}");
+    private static final Pattern BOOKING_ID = Pattern.compile("bkg_[0-9A-Z]{26}");
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9_.:-]{8,128}");
     private static final int MAX_CURSOR_LENGTH = 512;
     private static final Instant EARLIEST = Instant.parse("2000-01-01T00:00:00Z");
@@ -62,6 +63,14 @@ final class FieldErrors {
         if (value != null && !CUSTOMER_REFERENCE.matcher(value).matches()) {
             add(field, "영문자나 숫자로 시작하고 영문자, 숫자, _, ., :, -만 쓴 128자 이하의 값이어야 합니다. "
                     + "이름, 전화번호, 이메일은 넣지 마세요.");
+            return null;
+        }
+        return value;
+    }
+
+    String bookingId(String field, String value) {
+        if (value != null && !BOOKING_ID.matcher(value).matches()) {
+            add(field, "예약을 만들 때 받은 bookingId를 그대로 보내세요.");
             return null;
         }
         return value;

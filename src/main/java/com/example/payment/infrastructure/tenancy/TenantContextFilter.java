@@ -48,7 +48,7 @@ public class TenantContextFilter extends OncePerRequestFilter {
         String correlationId = trimToNull(request.getHeader("X-Correlation-Id"));
 
         if (isApiKeyRequest(request)) {
-            // v1의 고객사는 API 키로만 정한다. 헤더와 기본값은 쓰지 않고, 키를 확인한 필터가 채운다.
+            // v1과 MCP의 고객사는 API 키로만 정한다. 헤더와 기본값은 쓰지 않고, 키를 확인한 필터가 채운다.
             correlationId = correlationId != null ? correlationId : UUID.randomUUID().toString();
             TenantContext.set(null, null, correlationId);
             MDC.put("correlationId", correlationId);
@@ -112,7 +112,7 @@ public class TenantContextFilter extends OncePerRequestFilter {
 
     private boolean isApiKeyRequest(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path != null && path.startsWith("/api/v1/");
+        return path != null && (path.startsWith("/api/v1/") || path.equals("/mcp"));
     }
 
     private boolean requiresTenantHeader(HttpServletRequest request) {

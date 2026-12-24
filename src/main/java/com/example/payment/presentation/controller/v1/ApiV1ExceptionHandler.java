@@ -29,11 +29,6 @@ import java.util.Map;
 @RestControllerAdvice(basePackageClasses = ApiV1ExceptionHandler.class)
 class ApiV1ExceptionHandler {
 
-    @ExceptionHandler
-    ResponseEntity<ProblemDetail> problem(ApiProblemException failure) {
-        return respond(failure.code(), failure.getMessage(), failure.properties());
-    }
-
     /** 숫자 자리에 글자를 넣은 조회 조건. */
     @ExceptionHandler
     ResponseEntity<ProblemDetail> parameterType(MethodArgumentTypeMismatchException failure) {
@@ -53,22 +48,28 @@ class ApiV1ExceptionHandler {
     }
 
     @ExceptionHandler
-    ResponseEntity<ProblemDetail> reservationInfrastructure(ResourceReservationInfrastructureException failure) {
-        log.error("Reservation infrastructure failure: correlationId={}", TenantContext.getCorrelationId(), failure);
-        return respond(ApiErrorCode.RESERVATION_INFRASTRUCTURE_UNAVAILABLE,
-                "재고 서비스를 일시적으로 사용할 수 없습니다.", Map.of());
+    ResponseEntity<ProblemDetail> anyOther(Exception failure) {
+        ApiProblemException problem = asProblem(failure);
+        return respond(problem.code(), problem.getMessage(), problem.properties());
     }
 
-    @ExceptionHandler({DataAccessException.class, TransactionException.class})
-    ResponseEntity<ProblemDetail> database(RuntimeException failure) {
-        log.error("Database failure: correlationId={}", TenantContext.getCorrelationId(), failure);
-        return respond(ApiErrorCode.DATABASE_UNAVAILABLE, "데이터 서비스를 일시적으로 사용할 수 없습니다.", Map.of());
-    }
-
-    @ExceptionHandler
-    ResponseEntity<ProblemDetail> unexpected(Exception failure) {
+    /** 서비스에서 난 오류를 계약에 있는 오류로 바꾼다. 예상하지 못한 오류의 내용은 기록만 하고 알리지 않는다. */
+    static ApiProblemException asProblem(Exception failure) {
+        if (failure instanceof ApiProblemException problem) {
+            return problem;
+        }
+        if (failure instanceof ResourceReservationInfrastructureException) {
+            log.error("Reservation infrastructure failure: correlationId={}", TenantContext.getCorrelationId(), failure);
+            return new ApiProblemException(ApiErrorCode.RESERVATION_INFRASTRUCTURE_UNAVAILABLE,
+                    "재고 서비스를 일시적으로 사용할 수 없습니다.");
+        }
+        if (failure instanceof DataAccessException || failure instanceof TransactionException) {
+            log.error("Database failure: correlationId={}", TenantContext.getCorrelationId(), failure);
+            return new ApiProblemException(ApiErrorCode.DATABASE_UNAVAILABLE,
+                    "데이터 서비스를 일시적으로 사용할 수 없습니다.");
+        }
         log.error("Unexpected v1 API failure: correlationId={}", TenantContext.getCorrelationId(), failure);
-        return respond(ApiErrorCode.INTERNAL_ERROR, "요청 처리 중 예기치 않은 오류가 발생했습니다.", Map.of());
+        return new ApiProblemException(ApiErrorCode.INTERNAL_ERROR, "요청 처리 중 예기치 않은 오류가 발생했습니다.");
     }
 
     private ResponseEntity<ProblemDetail> respond(ApiErrorCode code, String detail, Map<String, ?> properties) {
