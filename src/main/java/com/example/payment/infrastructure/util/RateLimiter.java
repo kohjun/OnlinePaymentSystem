@@ -108,7 +108,12 @@ public class RateLimiter {
         localBuckets.values().removeIf(bucket -> bucket.isFull(now));
     }
 
-    private long countInWindow(String key, Duration window) {
+    /**
+     * 모든 서버가 함께 쓰는 숫자를 하나 올린다. 처음 센 때부터 {@code window}가 지나면 0부터 다시 센다.
+     *
+     * @return 이번을 포함해 지금까지 센 수
+     */
+    public long countInWindow(String key, Duration window) {
         Long count = redisTemplate.execute(COUNT_IN_WINDOW, ARGUMENT_SERIALIZER, COUNT_SERIALIZER,
                 List.of(key), String.valueOf(window.toMillis()));
         if (count == null) {

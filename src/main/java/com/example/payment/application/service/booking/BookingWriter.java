@@ -37,7 +37,7 @@ import java.util.Map;
  * {@link BookingPaymentWriter}가, 확정된 뒤의 취소는 {@link BookingCancellationWriter}가 적고, 그 밖의 클래스는 예약
  * 상태를 바꾸지 않는다.
  *
- * 잠그는 순서는 시간, 예약, 선점, 결제 의도, 재고다. {@link BookingCatalogService#putSlot}도 시간, 재고 순으로 잠근다.
+ * 잠그는 순서는 시간, API 키, 예약, 선점, 결제 의도, 재고다. {@link BookingCatalogService#putSlot}도 시간, 재고 순으로 잠근다.
  */
 @Slf4j
 @Service
@@ -102,6 +102,7 @@ class BookingWriter {
         }
         SlotView offer = SlotView.of(slots.findRow(tenantId, request.slotId()).orElseThrow(), now);
         long totalPrice = checkOffer(offer, request);
+        requireBelowUnpaidLimit(caller, now);
 
         Booking booking = Booking.builder()
                 .bookingId(newBookingId()).tenantId(tenantId).apiKeyId(caller.apiKeyId())
@@ -302,6 +303,18 @@ class BookingWriter {
                             "nextAction", NextAction.startOver("바뀐 금액을 고객에게 확인한 뒤 다시 예약하세요.")));
         }
         return totalPrice;
+    }
+
+    /** 같은 키의 선점은 차례로 센다. 한꺼번에 요청해도 상한을 넘지 않는다. */
+    private void requireBelowUnpaidLimit(BookingCaller caller, Instant now) {
+        bookings.lock("booking-api-key:" + caller.apiKeyId());
+        if (bookings.countUnpaid(caller.apiKeyId(), now) >= caller.unpaidBookingLimit()) {
+            throw new ApiProblemException(ApiErrorCode.ACTIVE_BOOKING_LIMIT,
+                    "이 키로는 결제 전 예약을 " + caller.unpaidBookingLimit()
+                            + "개까지 잡아 둘 수 있습니다. 먼저 잡은 예약을 결제하거나 해제하거나, 기한이 지나면 다시 예약할 수 있습니다.",
+                    Map.of("nextAction", new NextAction(NextAction.Type.WAIT, NextAction.Actor.AGENT,
+                            "지금은 예약을 더 받을 수 없습니다. 잠시 뒤에 다시 예약해 주세요.")));
+        }
     }
 
     private ApiProblemException duplicate(BookingCaller caller, Booking existing) {

@@ -6,6 +6,8 @@ import com.example.payment.application.service.booking.BookingService;
 import com.example.payment.domain.model.api.ApiKeyKind;
 import com.example.payment.domain.model.api.ApiScope;
 import com.example.payment.infrastructure.security.SecurityAuditService;
+import com.example.payment.infrastructure.security.apikey.ApiKeyCallLimiter;
+import com.example.payment.infrastructure.security.apikey.ApiKeyLimits;
 import com.example.payment.infrastructure.security.apikey.ApiKeyPrincipal;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,7 +58,8 @@ class McpToolsTest {
 
     @BeforeEach
     void createTools() throws IOException {
-        tools = new McpTools(catalog, bookings, cancellations, audit, new StrictJsonReader(json), json);
+        tools = new McpTools(catalog, bookings, cancellations, mock(ApiKeyCallLimiter.class), audit,
+                new StrictJsonReader(json), json);
         signIn(EnumSet.allOf(ApiScope.class));
     }
 
@@ -203,7 +206,8 @@ class McpToolsTest {
 
     private static void signIn(Set<ApiScope> scopes) {
         SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
-                new ApiKeyPrincipal("key-1", "tenant-1", ApiKeyKind.SERVER, scopes), null, List.of()));
+                new ApiKeyPrincipal("key-1", "tenant-1", ApiKeyKind.SERVER, scopes, new ApiKeyLimits.Limits(1200, 200)),
+                null, List.of()));
     }
 
     private static Set<String> names(List<Map<String, Object>> tools) {

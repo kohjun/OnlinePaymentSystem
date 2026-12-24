@@ -150,6 +150,13 @@ app:
     # 통합 테스트는 여러 컨텍스트가 DB 하나를 나눠 쓴다. 만료는 테스트가 직접 부른다.
     expiry:
       enabled: false
+  api-key-limits:
+    server:
+      calls-per-minute: 1200
+      unpaid-bookings: 200
+    agent:
+      calls-per-minute: 300
+      unpaid-bookings: 20
 
 management:
   tracing:
