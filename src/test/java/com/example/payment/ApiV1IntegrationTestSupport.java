@@ -13,6 +13,11 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -45,6 +50,7 @@ abstract class ApiV1IntegrationTestSupport extends TestcontainersIntegrationSupp
     @Autowired protected ApiKeyService apiKeys;
     @Autowired protected StringRedisTemplate redis;
     @Autowired protected JdbcTemplate jdbc;
+    @Autowired private JwtEncoder tokens;
 
     protected final String runId = UUID.randomUUID().toString().substring(0, 8);
     protected final String tenant = "tenant-a-" + runId;
@@ -252,6 +258,20 @@ abstract class ApiV1IntegrationTestSupport extends TestcontainersIntegrationSupp
         headers.set("X-Tenant-Id", tenantId);
         headers.set("X-EverySale-Roles", role);
         return headers;
+    }
+
+    /**
+     * 로그인 서비스가 발급한 것과 같은 모양의 토큰. 목 인증은 헤더를 그대로 믿으므로 고객사 확인을 시험할 수 없다.
+     *
+     * @param roles 쉼표로 나눈 역할
+     */
+    protected String token(String roles, String tenantId) {
+        JwtClaimsSet.Builder claims = JwtClaimsSet.builder().subject("USER-" + runId)
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(600)).claim("roles", List.of(roles.split(",")));
+        if (tenantId != null) {
+            claims.claim("tenant_id", tenantId);
+        }
+        return tokens.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims.build())).getTokenValue();
     }
 
     protected HttpEntity<Object> json(String key, Object body) {

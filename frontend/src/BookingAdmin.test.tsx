@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { axe } from 'vitest-axe';
 import { BookingAdmin } from './BookingAdmin';
 import { ApiError, api } from './api';
-import type { AdminBooking, AdminSlot, ApiKey, BookingCancellationStatus, CancelledBooking } from './types';
+import type { AdminBooking, AdminSlot, ApiKey, BookingCancellationStatus, CancelledBooking, Merchant } from './types';
 
 vi.mock('./api', async importOriginal => ({
   ApiError: (await importOriginal<typeof import('./api')>()).ApiError,
@@ -18,7 +18,12 @@ vi.mock('./api', async importOriginal => ({
     rejectBookingCancellation: vi.fn(),
     apiKeys: vi.fn(),
     issueApiKey: vi.fn(),
-    revokeApiKey: vi.fn()
+    revokeApiKey: vi.fn(),
+    merchants: vi.fn(),
+    registerMerchant: vi.fn(),
+    renameMerchant: vi.fn(),
+    suspendMerchant: vi.fn(),
+    resumeMerchant: vi.fn()
   }
 }));
 
@@ -407,5 +412,68 @@ describe('Catalog', () => {
     save();
     await waitFor(() => expect(api.saveOffering).toHaveBeenCalledExactlyOnceWith('pottery',
       { title: '도자기 클래스', description: '물레 체험' }, pottery.updatedAt));
+  });
+});
+
+describe('사업자', () => {
+  const clay: Merchant = { tenantId: 'clay-studio', name: '흙공방', status: 'ACTIVE', createdAt: '2027-01-01T00:00:00Z' };
+  const glass: Merchant = { ...clay, tenantId: 'glass-studio', name: '유리공방', status: 'SUSPENDED' };
+
+  async function openMerchants(merchants: Merchant[]) {
+    vi.mocked(api.merchants).mockResolvedValue(merchants);
+    const view = render(<BookingAdmin operator refreshWaiting={refreshWaiting} close={vi.fn()} notify={notify} />);
+    fireEvent.click(screen.getByRole('button', { name: '사업자' }));
+    await waitFor(() => expect(screen.queryByText('사업자를 불러오는 중입니다')).not.toBeInTheDocument());
+    return view;
+  }
+
+  it('is offered to the operator only', () => {
+    open(0);
+    expect(screen.queryByRole('button', { name: '사업자' })).not.toBeInTheDocument();
+  });
+
+  it('registers a merchant and reads the list again', async () => {
+    vi.mocked(api.registerMerchant).mockRejectedValueOnce(new ApiError('이미 쓰고 있는 고객사 번호입니다.', 409)).mockResolvedValue(clay);
+    const { container } = await openMerchants([]);
+    expect(screen.getByText('등록한 사업자가 없습니다')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '사업자 등록' }));
+    expect((await axe(container)).violations).toEqual([]);
+    fireEvent.change(screen.getByLabelText(/이름/), { target: { value: ' 흙공방 ' } });
+    fireEvent.change(screen.getByLabelText(/고객사 번호/), { target: { value: 'clay-studio' } });
+    fireEvent.click(screen.getByRole('button', { name: '등록' }));
+
+    // 번호가 겹치면 적은 내용을 두고 고치게 한다.
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('이미 쓰고 있는 고객사 번호입니다.', 'error'));
+    expect(screen.getByLabelText(/고객사 번호/)).toHaveValue('clay-studio');
+    vi.mocked(api.merchants).mockResolvedValue([clay]);
+    fireEvent.click(screen.getByRole('button', { name: '등록' }));
+
+    expect(await screen.findByText('고객사 번호 clay-studio')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(api.registerMerchant).toHaveBeenLastCalledWith('clay-studio', '흙공방');
+    expect((await axe(container)).violations).toEqual([]);
+  });
+
+  it('suspends after confirmation, reopens and renames', async () => {
+    vi.mocked(api.suspendMerchant).mockResolvedValue(clay);
+    vi.mocked(api.resumeMerchant).mockResolvedValue(glass);
+    vi.mocked(api.renameMerchant).mockResolvedValue(clay);
+    await openMerchants([clay, glass]);
+
+    fireEvent.click(screen.getByRole('button', { name: '이용 중지' }));
+    expect(api.suspendMerchant).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '중지 확정' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(api.suspendMerchant).toHaveBeenCalledExactlyOnceWith('clay-studio');
+
+    fireEvent.click(screen.getByRole('button', { name: '다시 열기' }));
+    await waitFor(() => expect(api.resumeMerchant).toHaveBeenCalledExactlyOnceWith('glass-studio'));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '이름 바꾸기' })[0]);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '흙과 불' } });
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(api.renameMerchant).toHaveBeenCalledExactlyOnceWith('clay-studio', '흙과 불');
+    expect(api.merchants).toHaveBeenCalledTimes(4);
   });
 });

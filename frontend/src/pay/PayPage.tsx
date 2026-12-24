@@ -157,6 +157,7 @@ function Summary({ booking }: { booking: PayBooking }) {
     <section className="pay-summary" aria-label="예약 내용">
       <h2>{booking.title}</h2>
       <dl>
+        {booking.merchantName && <div><dt>예약한 곳</dt><dd>{booking.merchantName}</dd></div>}
         <div><dt>일시</dt><dd>{formatPeriod(booking.startsAt, booking.endsAt)}</dd></div>
         <div><dt>수량</dt><dd>{booking.quantity}개</dd></div>
         <div className="pay-total"><dt>금액</dt><dd>{booking.totalPrice === 0 ? '무료' : `${booking.totalPrice.toLocaleString('ko-KR')}원`}</dd></div>

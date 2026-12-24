@@ -1,26 +1,33 @@
 import { useEffect, useState } from 'react';
-import { CalendarCheck, CalendarX, CheckCircle2, ChevronLeft, Copy, KeyRound, Loader2, Plus, RefreshCw, Store, X } from 'lucide-react';
+import { Building2, CalendarCheck, CalendarX, CheckCircle2, ChevronLeft, Copy, KeyRound, Loader2, Plus, RefreshCw, Store, X } from 'lucide-react';
 import { ApiError, api } from './api';
 import { BookingCatalog } from './BookingCatalog';
-import { Dialog, PagedList, usePages, type Notify, type PanelProps } from './bookingAdminParts';
+import { Dialog, PagedList, localTime, usePages, type Notify, type PanelProps } from './bookingAdminParts';
 import { formatMoney } from './EventCard';
+import { Merchants } from './Merchants';
 import { formatPeriod, formatTime } from './pay/slotTime';
 import type { AdminBooking, AdminSlot, ApiKey, ApiKeyKind, BookingCancellationStatus, BookingStatus, CancelledBooking } from './types';
 
 
-type View = 'BOOKINGS' | 'CANCELLATIONS' | 'CATALOG' | 'KEYS';
+type View = 'BOOKINGS' | 'CANCELLATIONS' | 'CATALOG' | 'KEYS' | 'MERCHANTS';
 const tabs = [
   { view: 'BOOKINGS', label: '예약 목록', icon: CalendarCheck },
   { view: 'CANCELLATIONS', label: '취소 요청', icon: CalendarX },
   { view: 'CATALOG', label: '상품과 시간', icon: Store },
-  { view: 'KEYS', label: 'API 키', icon: KeyRound }
+  { view: 'KEYS', label: 'API 키', icon: KeyRound },
+  { view: 'MERCHANTS', label: '사업자', icon: Building2 }
 ] as const;
 
-/** @param waiting 승인을 기다리는 취소 요청 수. 아직 모르면 없다 */
-export function BookingAdmin({ waiting, refreshWaiting, close, notify }: {
+/**
+ * @param waiting 승인을 기다리는 취소 요청 수. 아직 모르면 없다
+ * @param operator 이 서버를 운영하는 관리자. 다른 사업자를 등록할 수 있다
+ * @param close 없으면 돌아갈 화면이 없다
+ */
+export function BookingAdmin({ waiting, operator = false, refreshWaiting, close, notify }: {
   waiting?: number;
+  operator?: boolean;
   refreshWaiting: () => void;
-  close: () => void;
+  close?: () => void;
   notify: Notify;
 }) {
   // 처리할 취소 요청이 있으면 그것부터 보여준다.
@@ -36,18 +43,19 @@ export function BookingAdmin({ waiting, refreshWaiting, close, notify }: {
 
   return <section className="admin-view">
     <header className="admin-view__header">
-      <button className="icon-button" onClick={close} title="마켓으로"><ChevronLeft /></button>
+      {close && <button className="icon-button" onClick={close} title="마켓으로"><ChevronLeft /></button>}
       <div><h1>예약 관리</h1><p>예약 API로 받는 예약과 취소 요청, 판매할 시간과 API 키를 관리합니다.</p></div>
       <button className="icon-button" onClick={refresh} title="새로고침"><RefreshCw /></button>
     </header>
     <nav className="seller-tabs admin-tabs" aria-label="예약 관리 메뉴">
-      {tabs.map(({ view: value, label, icon: Icon }) => <button key={value} aria-current={view === value ? 'page' : undefined}
+      {tabs.filter(tab => operator || tab.view !== 'MERCHANTS').map(({ view: value, label, icon: Icon }) => <button key={value} aria-current={view === value ? 'page' : undefined}
         onClick={() => { setView(value); setSlot(undefined); }}><Icon />{label}{value === 'CANCELLATIONS' && Boolean(waiting) && ` ${waiting}`}</button>)}
     </nav>
     {view === 'BOOKINGS' && <Bookings version={version} slot={slot} showAll={() => setSlot(undefined)} notify={notify} />}
     {view === 'CANCELLATIONS' && <Cancellations version={version} waiting={waiting} notify={notify} onDecided={refresh} />}
     {view === 'CATALOG' && <BookingCatalog version={version} notify={notify} showBookings={chosen => { setSlot(chosen); setView('BOOKINGS'); }} />}
     {view === 'KEYS' && <ApiKeys version={version} notify={notify} />}
+    {view === 'MERCHANTS' && <Merchants version={version} notify={notify} />}
   </section>;
 }
 
@@ -231,8 +239,6 @@ function keyState(key: ApiKey): 'ACTIVE' | 'EXPIRED' | 'REVOKED' {
   return key.expiresAt && new Date(key.expiresAt) <= new Date() ? 'EXPIRED' : 'ACTIVE';
 }
 const keyStateLabels = { ACTIVE: '사용 중', EXPIRED: '만료됨', REVOKED: '폐기됨' };
-
-const localTime = (value: string) => new Date(value).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 
 function ApiKeys({ version, notify }: PanelProps) {
   const [keys, setKeys] = useState<ApiKey[]>();

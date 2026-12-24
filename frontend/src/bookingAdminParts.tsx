@@ -6,6 +6,8 @@ export type Notify = (message: string, tone?: 'success' | 'error' | 'info') => v
 /** version이 바뀌면 목록을 다시 읽는다. */
 export type PanelProps = { version: number; notify: Notify };
 
+export const localTime = (value: string) => new Date(value).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
+
 /**
  * 커서로 이어 읽는 목록.
  *

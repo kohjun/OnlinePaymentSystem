@@ -57,6 +57,9 @@ main { width: min(1440px, 100%); margin: 0 auto; padding: 28px 32px 72px; }
 .account-chip svg { width: 16px; }
 
 /* 카테고리 */
+.merchant-header { width: min(1440px, 100%); min-height: 64px; margin: 0 auto; padding: 10px 32px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.merchant-header strong { min-width: 0; overflow-wrap: anywhere; font-size: 18px; }
+.merchant-header button { flex: 0 0 auto; }
 .category-nav { width: min(1440px, 100%); margin: 0 auto; padding: 0 32px; display: flex; gap: 28px; overflow-x: auto; scrollbar-width: none; }
 .category-nav::-webkit-scrollbar { display: none; }
 .category-nav button { flex: 0 0 auto; height: 44px; border: 0; border-bottom: 2px solid transparent; background: none; padding: 0; color: var(--muted); font-size: 14px; font-weight: 600; }
@@ -135,7 +138,7 @@ main { width: min(1440px, 100%); margin: 0 auto; padding: 28px 32px 72px; }
 .site-footer__legal p { margin: 0; }
 
 @media (max-width: 1120px) {
-  .utility-bar__inner, .site-header__main, .category-nav { padding-left: 20px; padding-right: 20px; }
+  .utility-bar__inner, .site-header__main, .merchant-header, .category-nav { padding-left: 20px; padding-right: 20px; }
   main { padding: 24px 20px 64px; }
   .site-header__main { grid-template-columns: auto minmax(160px, 1fr) auto; gap: 18px; }
   .header-actions button { min-width: 44px; }

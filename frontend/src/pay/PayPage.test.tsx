@@ -66,6 +66,13 @@ describe('결제 페이지', () => {
     expect((await axe(container)).violations).toEqual([]);
   });
 
+  it('다른 사업자의 예약이면 누구에게 예약했는지 보여준다', async () => {
+    server.mockReturnValue(reply({ ...awaiting, merchantName: '흙공방' }));
+    await open();
+
+    expect(screen.getByText('예약한 곳').nextSibling).toHaveTextContent('흙공방');
+  });
+
   it.each([undefined, '2027-01-05T09:00:00+09:00'])('취소할 수 없는 예약은 결제하기 전에 알린다 (%s)', async refundableUntil => {
     server.mockReturnValue(reply({ ...awaiting, refundableUntil }));
     await open();

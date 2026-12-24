@@ -1,11 +1,12 @@
 package com.example.payment.infrastructure.security.apikey;
 
+import com.example.payment.application.service.merchant.MerchantService;
 import com.example.payment.domain.model.api.ApiKey;
 import com.example.payment.domain.model.api.ApiKeyKind;
 import com.example.payment.domain.model.api.ApiScope;
 import com.example.payment.domain.repository.ApiKeyRepository;
 import com.example.payment.infrastructure.security.SecurityAuditService;
-import org.springframework.beans.factory.annotation.Value;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,6 +28,7 @@ import java.util.stream.Collectors;
 
 /** v1 API 키의 발급, 폐기, 확인. */
 @Service
+@RequiredArgsConstructor
 public class ApiKeyService {
 
     private static final int SECRET_BYTES = 32;
@@ -37,19 +39,8 @@ public class ApiKeyService {
     private final ApiKeyRepository apiKeys;
     private final SecurityAuditService audit;
     private final ApiKeyLimits limits;
-    private final String onlyTenantId;
+    private final MerchantService merchants;
     private final SecureRandom random = new SecureRandom();
-
-    public ApiKeyService(ApiKeyRepository apiKeys,
-                         SecurityAuditService audit,
-                         ApiKeyLimits limits,
-                         @Value("${app.tenancy.mode:DEMO}") String tenancyMode,
-                         @Value("${app.tenancy.allowed-tenant-id:}") String allowedTenantId) {
-        this.apiKeys = apiKeys;
-        this.audit = audit;
-        this.limits = limits;
-        this.onlyTenantId = "SINGLE_TENANT".equalsIgnoreCase(tenancyMode.trim()) ? allowedTenantId.trim() : null;
-    }
 
     /** @param secret 키 원문. 다시 꺼낼 방법이 없으므로 발급 응답에서만 보여준다. */
     public record IssuedApiKey(ApiKey apiKey, String secret) {
@@ -103,7 +94,7 @@ public class ApiKeyService {
         return found;
     }
 
-    /** 없는 키, 폐기되거나 만료된 키, 이 배포가 맡지 않는 고객사의 키를 구분하지 않고 비어 있는 값을 돌려준다. */
+    /** 없는 키, 폐기되거나 만료된 키, 이 배포가 받지 않는 고객사의 키를 구분하지 않고 비어 있는 값을 돌려준다. */
     @Transactional(readOnly = true)
     public Optional<ApiKeyPrincipal> authenticate(String presentedKey) {
         if (presentedKey == null || !KEY_FORMAT.matcher(presentedKey).matches()) {
@@ -111,7 +102,7 @@ public class ApiKeyService {
         }
         return apiKeys.findByKeyHash(hash(presentedKey))
                 .filter(apiKey -> apiKey.isUsableAt(Instant.now()))
-                .filter(apiKey -> onlyTenantId == null || onlyTenantId.equals(apiKey.getTenantId()))
+                .filter(apiKey -> merchants.isServed(apiKey.getTenantId()))
                 .map(apiKey -> new ApiKeyPrincipal(apiKey.getApiKeyId(), apiKey.getTenantId(),
                         apiKey.getKind(), Set.copyOf(apiKey.getScopes()), limits.of(apiKey.getKind())));
     }

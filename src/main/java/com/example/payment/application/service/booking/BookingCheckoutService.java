@@ -2,9 +2,11 @@ package com.example.payment.application.service.booking;
 
 import com.example.payment.application.service.AmountMismatchException;
 import com.example.payment.application.service.TossPaymentIntentService;
+import com.example.payment.application.service.merchant.MerchantService;
 import com.example.payment.domain.entity.TossPaymentIntent;
 import com.example.payment.domain.model.booking.Booking;
 import com.example.payment.domain.model.booking.BookingStatus;
+import com.example.payment.domain.model.merchant.Merchant;
 import com.example.payment.domain.repository.BookingRepository;
 import com.example.payment.infrastructure.gateway.TossPaymentsProperties;
 import com.example.payment.presentation.dto.request.TossPaymentConfirmRequest;
@@ -26,13 +28,20 @@ public class BookingCheckoutService {
     private final BookingWriter writer;
     private final TossPaymentIntentService payments;
     private final TossPaymentsProperties tossProperties;
+    private final MerchantService merchants;
 
     /** 토스 결제창을 여는 데 필요한 값. */
     public record PaymentWindow(String clientKey, String orderId, String orderName, long amount) {
     }
 
-    public BookingView get(String checkoutToken) {
-        return BookingView.of(find(checkoutToken), Instant.now());
+    /** @param merchantName 등록한 사업자의 이름. 이 배포를 운영하는 고객사의 예약이면 null */
+    public record Checkout(BookingView booking, String merchantName) {
+    }
+
+    public Checkout get(String checkoutToken) {
+        Booking booking = find(checkoutToken);
+        return new Checkout(BookingView.of(booking, Instant.now()),
+                merchants.find(booking.getTenantId()).map(Merchant::getName).orElse(null));
     }
 
     /** @return 결제할 금액이 없어 바로 확정했으면 null */
@@ -46,7 +55,7 @@ public class BookingCheckoutService {
      * 고객이 결제창에서 인증한 결제를 승인한다. 여러 번 불러도 한 번만 승인한다. 결과를 모르면 PAYMENT_PROCESSING을
      * 돌려주며, 복구 작업이 같은 결제를 이어서 끝낸다.
      */
-    public BookingView confirmPayment(String checkoutToken, String paymentKey, String orderId, long amount) {
+    public Checkout confirmPayment(String checkoutToken, String paymentKey, String orderId, long amount) {
         Booking booking = find(checkoutToken);
         if (booking.getStatus() == BookingStatus.AWAITING_PAYMENT && booking.getPaymentIntentId() != null) {
             try {

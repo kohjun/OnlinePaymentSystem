@@ -1,5 +1,6 @@
 package com.example.payment.infrastructure.security;
 
+import com.example.payment.application.service.merchant.MerchantService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -39,6 +40,10 @@ import java.util.Set;
 @EnableMethodSecurity
 @RequiredArgsConstructor
 public class SecurityConfig {
+
+    /** "예약 관리" 화면이 쓰는 주소. 예약만 맡는 사업자 계정은 관리자 주소 가운데 여기만 쓴다. */
+    static final String[] BOOKING_MANAGEMENT = {
+            "/api/admin/bookings/**", "/api/admin/offerings/**", "/api/admin/slots/**", "/api/admin/api-keys/**"};
 
     private final MockAuthenticationFilter mockAuthenticationFilter;
 
@@ -98,8 +103,9 @@ public class SecurityConfig {
     }
 
     @Bean
-    JwtTenantAuthorizationFilter jwtTenantAuthorizationFilter() {
+    JwtTenantAuthorizationFilter jwtTenantAuthorizationFilter(MerchantService merchants) {
         return new JwtTenantAuthorizationFilter(
+                merchants,
                 bindTokenClaims,
                 requireTokenTenantClaim,
                 requireTokenPartnerClaim
@@ -179,9 +185,7 @@ public class SecurityConfig {
                                 "/api/marketplace/events/*/raffle/stream",
                                 "/api/marketplace/events/*/auction/status",
                                 "/api/marketplace/events/*/auction/stream").permitAll()
-                        // "예약 관리" 화면. 예약만 맡는 사업자 계정은 관리자 주소 가운데 여기만 쓴다.
-                        .requestMatchers("/api/admin/bookings/**", "/api/admin/offerings/**", "/api/admin/slots/**", "/api/admin/api-keys/**")
-                                .hasAnyRole("ADMIN", "BOOKING_MANAGER")
+                        .requestMatchers(BOOKING_MANAGEMENT).hasAnyRole("ADMIN", "BOOKING_MANAGER")
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/system/inventory/reconcile").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/queue/clear").hasRole("ADMIN")

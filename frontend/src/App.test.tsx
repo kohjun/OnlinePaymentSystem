@@ -17,6 +17,7 @@ vi.mock('./api', () => ({
     tossIntentStatus: vi.fn(),
     bookingCancellationSummary: vi.fn(),
     cancelledBookings: vi.fn(),
+    adminBookings: vi.fn(),
     authConfig: vi.fn(() => Promise.resolve({ mode: 'LOCAL', scopes: [] }))
   }
 }));
@@ -138,6 +139,40 @@ describe('App booking administration', () => {
 
     expect(await screen.findByRole('heading', { name: '예약 관리' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /운영 관리/ })).not.toBeInTheDocument();
+  });
+
+  it('shows only the booking screen to a manager of another merchant', async () => {
+    vi.mocked(api.me).mockResolvedValue({
+      userId: 'U-1', customerId: 'C-1', roles: ['BOOKING_MANAGER', 'ADMIN'],
+      merchant: { tenantId: 'clay-studio', name: '흙공방', status: 'ACTIVE', createdAt: '2027-01-01T00:00:00Z' }
+    } as never);
+    vi.mocked(api.adminBookings).mockResolvedValue({ items: [] });
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: '예약 관리' })).toBeInTheDocument();
+    expect(screen.getByText('흙공방')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /사업자|상품 판매|운영 관리|마켓으로/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '취소 요청 2' })).toBeInTheDocument();
+    for (const call of [api.events, api.listWishlist, api.notificationInbox]) expect(call).not.toHaveBeenCalled();
+
+    vi.mocked(api.me).mockRejectedValue(new ApiError('Authentication required', 401));
+    fireEvent.click(screen.getByRole('button', { name: '로그아웃' }));
+    expect(await screen.findByRole('heading', { name: '마켓플레이스' })).toBeInTheDocument();
+    expect(authToken.clear).toHaveBeenCalled();
+    expect(api.events).toHaveBeenCalled();
+  });
+
+  it('drops a login that may not use this service and opens the public marketplace', async () => {
+    let token: string | undefined = 'manager-of-a-suspended-merchant';
+    vi.mocked(authToken.get).mockImplementation(() => token);
+    vi.mocked(authToken.clear).mockImplementation(() => { token = undefined; });
+    vi.mocked(api.me).mockRejectedValue(new ApiError('Tenant ownership mismatch.', 403));
+    render(<App />);
+
+    expect(await screen.findByText('이 계정으로는 이용할 수 없습니다. 서비스 운영자에게 문의해 주세요.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '마켓플레이스' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '로그인' })).toBeInTheDocument();
+    expect(token).toBeUndefined();
   });
 
   it('does not offer it to or ask about it for other members', async () => {

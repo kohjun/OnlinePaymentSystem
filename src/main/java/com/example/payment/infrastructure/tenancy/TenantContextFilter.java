@@ -19,7 +19,9 @@ import java.util.regex.Pattern;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class TenantContextFilter extends OncePerRequestFilter {
 
-    private static final Pattern SAFE_IDENTIFIER = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}");
+    /** 고객사 번호로 쓸 수 있는 값. */
+    public static final String IDENTIFIER = "[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}";
+    private static final Pattern SAFE_IDENTIFIER = Pattern.compile(IDENTIFIER);
 
     @Value("${app.tenancy.default-tenant-id:everysale-demo}")
     private String defaultTenantId;

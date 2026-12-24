@@ -79,6 +79,19 @@ export function App() {
       .catch(error => notify(error.message, 'error'));
   }, [identity, notify, refreshWishlist]);
 
+  const identityFailed = useCallback((error: unknown) => {
+    setIdentity(undefined);
+    if (error instanceof ApiError && error.status === 401) return;
+    if (error instanceof ApiError && error.status === 403 && authToken.get()) {
+      // 중지됐거나 등록하지 않은 사업자의 계정이다. 토큰을 계속 보내면 공개 화면까지 거절된다.
+      authToken.clear();
+      setSignedIn(false);
+      notify('이 계정으로는 이용할 수 없습니다. 서비스 운영자에게 문의해 주세요.', 'error');
+      return;
+    }
+    notify(error instanceof Error ? error.message : '로그인 상태를 확인하지 못했습니다.', 'error');
+  }, [notify]);
+
   useEffect(() => {
     void (async () => {
       try {
@@ -93,26 +106,24 @@ export function App() {
           return api.me();
         });
         setIdentity(currentIdentity);
-        refreshWishlist();
+        if (!currentIdentity.merchant) refreshWishlist();
       } catch (error) {
-        if (!(error instanceof ApiError) || error.status !== 401) {
-          notify(error instanceof Error ? error.message : '로그인 상태를 확인하지 못했습니다.', 'error');
-        }
-        setIdentity(undefined);
+        identityFailed(error);
       } finally {
         setIdentityLoaded(true);
       }
     })();
-  }, [notify, refreshWishlist]);
+  }, [identityFailed, notify, refreshWishlist]);
 
+  const merchant = identity?.merchant ?? undefined;
   useEffect(() => {
-    if (!identity) return;
+    if (!identity || merchant) return;
     refreshNotifications();
     const timer = window.setInterval(refreshNotifications, 30_000);
     return () => window.clearInterval(timer);
-  }, [identity, refreshNotifications]);
+  }, [identity, merchant, refreshNotifications]);
 
-  const admin = Boolean(identity?.roles.includes('ADMIN'));
+  const admin = !merchant && Boolean(identity?.roles.includes('ADMIN'));
   const managesBookings = admin || Boolean(identity?.roles.includes('BOOKING_MANAGER'));
   useEffect(() => {
     setWaitingCancellations(undefined);
@@ -123,14 +134,14 @@ export function App() {
   }, [managesBookings, refreshWaitingCancellations]);
 
   useEffect(() => {
-    if (!identityLoaded) return;
+    if (!identityLoaded || merchant) return;
     setLoading(true);
     const params = new URLSearchParams({ sort, page: String(page), size: '24' });
     if (saleType) params.set('saleType', saleType);
     if (category) params.set('category', category);
     if (keyword) params.set('keyword', keyword);
     void api.events(params).then(setEvents).catch(error => notify(error.message, 'error')).finally(() => setLoading(false));
-  }, [category, identityLoaded, keyword, page, saleType, sort, notify]);
+  }, [category, identityLoaded, keyword, merchant, page, saleType, sort, notify]);
 
   // 상품이나 다른 화면을 열 때 목록 아래쪽 스크롤 위치가 남지 않게 한다.
   useEffect(() => {
@@ -251,12 +262,9 @@ export function App() {
     void api.me()
       .then(currentIdentity => {
         setIdentity(currentIdentity);
-        refreshWishlist();
+        if (!currentIdentity.merchant) refreshWishlist();
       })
-      .catch(error => {
-        if (!(error instanceof ApiError) || error.status !== 401) notify(error.message, 'error');
-        setIdentity(undefined);
-      })
+      .catch(identityFailed)
       .finally(() => setIdentityLoaded(true));
   }
 
@@ -317,15 +325,33 @@ export function App() {
 
   if (!identityLoaded) return <div className="boot-screen"><Loader2 className="spin" /><strong>에브리세일 마켓을 준비하고 있습니다</strong></div>;
 
-  return <div className="app-shell">
-    {window.electronAPI && <div className="electron-titlebar">
-      <div><strong>EVERYSALE</strong><span>에브리세일 마켓플레이스</span></div>
-      <div className="electron-titlebar__controls">
-        <button type="button" onClick={() => window.electronAPI?.minimizeWindow()} title="최소화"><Minus /></button>
-        <button type="button" onClick={() => window.electronAPI?.maximizeWindow()} title="최대화"><Maximize2 /></button>
-        <button className="electron-close" type="button" onClick={() => window.electronAPI?.closeWindow()} title="닫기"><X /></button>
+  const titlebar = window.electronAPI && <div className="electron-titlebar">
+    <div><strong>EVERYSALE</strong><span>에브리세일 마켓플레이스</span></div>
+    <div className="electron-titlebar__controls">
+      <button type="button" onClick={() => window.electronAPI?.minimizeWindow()} title="최소화"><Minus /></button>
+      <button type="button" onClick={() => window.electronAPI?.maximizeWindow()} title="최대화"><Maximize2 /></button>
+      <button className="electron-close" type="button" onClick={() => window.electronAPI?.closeWindow()} title="닫기"><X /></button>
+    </div>
+  </div>;
+  const toast = notice && <div className={`toast toast--${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}>
+    {notice.tone === 'error' ? <AlertCircle /> : <PackageCheck />}<span>{notice.message}</span><button onClick={() => setNotice(undefined)} title="알림 닫기"><X /></button>
+  </div>;
+
+  // 다른 사업자의 담당자에게는 마켓이 열리지 않는다. 자기 예약만 관리한다.
+  if (merchant) return <div className="app-shell">
+    {titlebar}
+    <header className="site-header">
+      <div className="merchant-header">
+        <strong>{merchant.name}</strong>
+        <button className="secondary-button" type="button" onClick={signOut}><LogOut />로그아웃</button>
       </div>
-    </div>}
+    </header>
+    <main><BookingAdmin waiting={waitingCancellations} refreshWaiting={refreshWaitingCancellations} notify={notify} /></main>
+    {toast}
+  </div>;
+
+  return <div className="app-shell">
+    {titlebar}
     <div className="utility-bar">
       <div className="utility-bar__inner">
         <span>검수를 거친 상품만 거래되는 C2C 마켓, 에브리세일</span>
@@ -374,7 +400,7 @@ export function App() {
         ? <RefundAccountCorrection key={refundAccountOrderId} orderId={refundAccountOrderId} close={() => void openOrders()} notify={notify} />
         : selected ? <EventDetail event={selected} identity={identity} onClose={() => setSelected(undefined)} onRequireAuthentication={openAuth} notify={notify} />
         : adminOpen === 'OPERATIONS' ? <AdminOperations close={() => setAdminOpen(false)} notify={notify} />
-        : adminOpen === 'BOOKINGS' ? <BookingAdmin waiting={waitingCancellations} refreshWaiting={refreshWaitingCancellations}
+        : adminOpen === 'BOOKINGS' ? <BookingAdmin waiting={waitingCancellations} operator={admin} refreshWaiting={refreshWaitingCancellations}
             close={() => setAdminOpen(false)} notify={notify} />
           : sellerCenterOpen && identity ? <SellerCenter identity={identity} close={() => setSellerCenterOpen(false)} notify={notify} onIdentityChange={setIdentity} />
           : addressBookOpen ? <AddressBook close={() => setAddressBookOpen(false)} notify={notify} />
@@ -419,9 +445,7 @@ export function App() {
 
     <SiteFooter onSell={openSellerCenter} />
 
-    {notice && <div className={`toast toast--${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}>
-      {notice.tone === 'error' ? <AlertCircle /> : <PackageCheck />}<span>{notice.message}</span><button onClick={() => setNotice(undefined)} title="알림 닫기"><X /></button>
-    </div>}
+    {toast}
   </div>;
 }
 

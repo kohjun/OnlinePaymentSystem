@@ -45,7 +45,8 @@ import type {
   WishlistItem,
   TicketSeatHold,
   TicketSeatMap,
-  TossIntent
+  TossIntent,
+  Merchant
 } from './types';
 
 export class ApiError extends Error {
@@ -430,6 +431,19 @@ export const api = {
   }),
   revokeApiKey: (apiKeyId: string) => request<ApiKey>(
     `/api/admin/api-keys/${encodeURIComponent(apiKeyId)}/revoke`, { method: 'POST' }
+  ),
+  merchants: () => request<Merchant[]>('/api/admin/merchants'),
+  registerMerchant: (tenantId: string, name: string) => request<Merchant>('/api/admin/merchants', {
+    method: 'POST', body: JSON.stringify({ tenantId, name })
+  }),
+  renameMerchant: (tenantId: string, name: string) => request<Merchant>(`/api/admin/merchants/${encodeURIComponent(tenantId)}`, {
+    method: 'PUT', body: JSON.stringify({ name })
+  }),
+  suspendMerchant: (tenantId: string) => request<Merchant>(
+    `/api/admin/merchants/${encodeURIComponent(tenantId)}/suspend`, { method: 'POST' }
+  ),
+  resumeMerchant: (tenantId: string) => request<Merchant>(
+    `/api/admin/merchants/${encodeURIComponent(tenantId)}/resume`, { method: 'POST' }
   ),
   systemHealth: () => request<SystemHealth>('/api/system/health'),
   distributionReadiness: () => requestAllowing<DistributionReadiness>('/api/system/readiness', [503]),

@@ -1,7 +1,9 @@
 package com.example.payment.application.service.booking;
 
+import com.example.payment.application.service.merchant.MerchantService;
 import com.example.payment.domain.model.booking.BookableOffering;
 import com.example.payment.domain.model.booking.BookableSlot;
+import com.example.payment.domain.model.booking.SlotSalesStatus;
 import com.example.payment.domain.model.booking.SlotSeating;
 import com.example.payment.domain.model.inventory.Inventory;
 import com.example.payment.domain.model.inventory.Product;
@@ -23,6 +25,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -43,6 +46,7 @@ public class BookingCatalogService {
     private final ProductRepository products;
     private final InventoryRepository inventories;
     private final ResourceReservationService resources;
+    private final MerchantService merchants;
 
     /** @param created 새로 등록했으면 true, 기존 내용을 바꿨으면 false */
     public record Registration<T>(T value, boolean created) {
@@ -70,6 +74,7 @@ public class BookingCatalogService {
 
     @Transactional
     public Registration<SlotView> putSlot(String tenantId, String slotId, SlotDefinition definition) {
+        requirePayable(tenantId, definition);
         offerings.lockRegistration("slot:" + tenantId + "/" + slotId);
         BookableOffering offering = offerings.findByTenantIdAndOfferingId(tenantId, definition.offeringId())
                 .orElseThrow(() -> new ApiProblemException(ApiErrorCode.OFFERING_NOT_FOUND,
@@ -102,6 +107,16 @@ public class BookingCatalogService {
         offerings.lockRegistration("slot:" + tenantId + "/" + slotId);
         requireUnchanged(slots.findForUpdate(tenantId, slotId).map(BookableSlot::getUpdatedAt), seen);
         return putSlot(tenantId, slotId, definition).value();
+    }
+
+    /** 고객이 낸 돈이 다른 사업자의 계정으로 들어가지 않게, 결제를 받을 수 없는 고객사는 무료 시간만 판다. */
+    private void requirePayable(String tenantId, SlotDefinition definition) {
+        if (definition.salesStatus() == SlotSalesStatus.OPEN && definition.unitPrice() > 0
+                && !merchants.canTakePayments(tenantId)) {
+            String reason = "결제 계정이 연결되지 않아 유료 예약을 받을 수 없습니다. 금액을 0원으로 하거나 판매를 닫아 두세요.";
+            throw new ApiProblemException(ApiErrorCode.VALIDATION_FAILED, reason,
+                    Map.of("errors", Map.of("unitPrice", reason)));
+        }
     }
 
     private void requireUnchanged(Optional<Instant> updatedAt, Instant seen) {

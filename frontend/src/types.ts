@@ -114,6 +114,15 @@ export interface Identity {
   user?: { displayName?: string; email?: string };
   buyerProfile?: { displayName?: string };
   sellerProfile?: SellerProfile;
+  /** 마켓 회원이 아니라 다른 사업자의 예약 담당자일 때만 있다. */
+  merchant?: Merchant | null;
+}
+
+export interface Merchant {
+  tenantId: string;
+  name: string;
+  status: 'ACTIVE' | 'SUSPENDED';
+  createdAt: string;
 }
 
 export interface SellerListing {

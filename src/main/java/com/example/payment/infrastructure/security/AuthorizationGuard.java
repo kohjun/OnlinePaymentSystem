@@ -25,6 +25,8 @@ import org.springframework.web.server.ResponseStatusException;
 @RequiredArgsConstructor
 public class AuthorizationGuard {
 
+    static final String BOOKING_MANAGER = "ROLE_BOOKING_MANAGER";
+
     private final PaymentRecordRepository paymentRecordRepository;
     private final InventoryReservationRecordRepository reservationRepository;
     private final OrderRecordRepository orderRecordRepository;
@@ -58,7 +60,7 @@ public class AuthorizationGuard {
             return;
         }
         if (authentication.getAuthorities().stream()
-                .noneMatch(authority -> "ROLE_BOOKING_MANAGER".equals(authority.getAuthority()))) {
+                .noneMatch(authority -> BOOKING_MANAGER.equals(authority.getAuthority()))) {
             throw bookingManagementDenied("Booking manager role is required.");
         }
         if (authentication.getPrincipal() instanceof Jwt) {

@@ -1,9 +1,13 @@
 package com.example.payment.infrastructure.security.apikey;
 
+import com.example.payment.application.service.merchant.MerchantService;
 import com.example.payment.domain.model.api.ApiKey;
 import com.example.payment.domain.model.api.ApiKeyKind;
 import com.example.payment.domain.model.api.ApiScope;
+import com.example.payment.domain.model.merchant.Merchant;
+import com.example.payment.domain.model.merchant.MerchantStatus;
 import com.example.payment.domain.repository.ApiKeyRepository;
+import com.example.payment.domain.repository.MerchantRepository;
 import com.example.payment.infrastructure.security.SecurityAuditService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +35,7 @@ class ApiKeyServiceTest {
     private static final ApiKeyLimits.Limits AGENT_LIMITS = new ApiKeyLimits.Limits(300, 20);
 
     private final ApiKeyRepository repository = mock(ApiKeyRepository.class);
+    private final MerchantRepository merchants = mock(MerchantRepository.class);
     private final Map<String, ApiKey> stored = new HashMap<>();
 
     @BeforeEach
@@ -85,6 +90,18 @@ class ApiKeyServiceTest {
     }
 
     @Test
+    void registeredMerchantsUseTheirKeysUntilTheyAreSuspended() {
+        String secret = service("DEMO", "").issue(
+                "tenant-b", "서버", ApiKeyKind.SERVER, Set.of(ApiScope.SLOTS_READ), null, "admin").secret();
+
+        register("tenant-b", MerchantStatus.ACTIVE);
+        assertEquals("tenant-b", service("SINGLE_TENANT", "tenant-a").authenticate(secret).orElseThrow().tenantId());
+        register("tenant-b", MerchantStatus.SUSPENDED);
+        assertTrue(service("SINGLE_TENANT", "tenant-a").authenticate(secret).isEmpty());
+        assertTrue(service("DEMO", "").authenticate(secret).isEmpty());
+    }
+
+    @Test
     void limitsFollowTheKindOfTheKey() {
         ApiKeyService service = service("DEMO", "");
         String server = service.issue("tenant-a", "서버", ApiKeyKind.SERVER, Set.of(ApiScope.SLOTS_READ), null, "admin").secret();
@@ -96,6 +113,11 @@ class ApiKeyServiceTest {
 
     private ApiKeyService service(String mode, String allowedTenant) {
         return new ApiKeyService(repository, mock(SecurityAuditService.class), new ApiKeyLimits(SERVER_LIMITS, AGENT_LIMITS),
-                mode, allowedTenant);
+                new MerchantService(merchants, mock(SecurityAuditService.class), mode, allowedTenant, "tenant-default"));
+    }
+
+    private void register(String tenantId, MerchantStatus status) {
+        when(merchants.findById(tenantId)).thenReturn(Optional.of(
+                Merchant.builder().tenantId(tenantId).name("공방").status(status).build()));
     }
 }

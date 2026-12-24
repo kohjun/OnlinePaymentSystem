@@ -4,6 +4,8 @@ export type PayStatus = 'HELD' | 'AWAITING_PAYMENT' | 'PAYMENT_PROCESSING' | 'CO
 /** 시각은 모두 예약한 시간의 시간대 오프셋을 붙인 값이다. */
 export interface PayBooking {
   status: PayStatus;
+  /** 다른 사업자의 예약일 때만 있다. */
+  merchantName?: string;
   title: string;
   startsAt: string;
   endsAt: string;

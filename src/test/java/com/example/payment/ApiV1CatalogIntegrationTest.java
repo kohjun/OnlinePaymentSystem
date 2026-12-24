@@ -18,11 +18,6 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
-import org.springframework.security.oauth2.jwt.JwsHeader;
-import org.springframework.security.oauth2.jwt.JwtClaimsSet;
-import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.Instant;
@@ -50,7 +45,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ApiV1CatalogIntegrationTest extends ApiV1IntegrationTestSupport {
 
     @Autowired private InventoryHoldService holds;
-    @Autowired private JwtEncoder tokens;
     @Autowired private ResourceReservationService resources;
 
     private String agent;
@@ -538,16 +532,6 @@ class ApiV1CatalogIntegrationTest extends ApiV1IntegrationTestSupport {
         HttpHeaders headers = signedInHeaders(tenantId, role);
         headers.set("X-EverySale-Customer-Id", "USER-" + runId);
         return rest.exchange("/api/admin" + path, method, new HttpEntity<>(body, headers), Map.class);
-    }
-
-    /** 로그인 서비스가 발급한 것과 같은 모양의 토큰. 목 인증은 헤더를 그대로 믿으므로 고객사 확인을 시험할 수 없다. */
-    private String token(String role, String tenantId) {
-        JwtClaimsSet.Builder claims = JwtClaimsSet.builder().subject("USER-" + runId)
-                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(600)).claim("roles", List.of(role));
-        if (tenantId != null) {
-            claims.claim("tenant_id", tenantId);
-        }
-        return tokens.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims.build())).getTokenValue();
     }
 
     private int signedIn(String token, String tenantId, HttpMethod method, String path, Object body) {

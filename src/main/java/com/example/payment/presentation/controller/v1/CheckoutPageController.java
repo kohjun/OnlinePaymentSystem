@@ -1,7 +1,6 @@
 package com.example.payment.presentation.controller.v1;
 
 import com.example.payment.application.service.booking.BookingCheckoutService;
-import com.example.payment.application.service.booking.BookingView;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
@@ -63,9 +62,9 @@ class CheckoutPageController {
                 payment.amount()), null);
     }
 
-    private ResponseEntity<CheckoutPageResponse> respond(BookingView booking,
+    private ResponseEntity<CheckoutPageResponse> respond(BookingCheckoutService.Checkout page,
                                                          BookingCheckoutService.PaymentWindow payment) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(CheckoutPageResponse.of(booking, payment));
+                .body(CheckoutPageResponse.of(page, payment));
     }
 }

@@ -1,9 +1,12 @@
 package com.example.payment.presentation.controller;
 
 import com.example.payment.application.service.AccountService;
+import com.example.payment.application.service.merchant.MerchantService;
 import com.example.payment.infrastructure.security.AuthorizationGuard;
 import com.example.payment.infrastructure.security.EverySalePrincipal;
+import com.example.payment.infrastructure.tenancy.TenantContext;
 import com.example.payment.presentation.dto.request.CreateSellerRequest;
+import com.example.payment.presentation.dto.response.MeResponse;
 import com.example.payment.presentation.dto.response.SellerResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -24,11 +27,15 @@ public class MeController {
 
     private final AuthorizationGuard authorizationGuard;
     private final AccountService accountService;
+    private final MerchantService merchants;
 
     @GetMapping
     public ResponseEntity<?> getMe() {
         EverySalePrincipal principal = authorizationGuard.currentPrincipal();
-        return ResponseEntity.ok(accountService.getMe(principal));
+        // 다른 사업자의 예약 담당자는 마켓 회원이 아니므로 회원 정보를 만들지 않는다.
+        return ResponseEntity.ok(merchants.find(TenantContext.getTenantId())
+                .map(merchant -> MeResponse.ofMerchant(principal, merchant))
+                .orElseGet(() -> accountService.getMe(principal)));
     }
 
     @GetMapping("/seller-profile")

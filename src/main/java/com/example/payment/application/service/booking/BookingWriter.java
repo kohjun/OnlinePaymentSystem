@@ -2,6 +2,7 @@ package com.example.payment.application.service.booking;
 
 import com.example.payment.application.service.InventoryHoldService;
 import com.example.payment.application.service.TossIntentStateWriter;
+import com.example.payment.application.service.merchant.MerchantService;
 import com.example.payment.domain.entity.TossPaymentIntent;
 import com.example.payment.domain.model.booking.BookableSlot;
 import com.example.payment.domain.model.booking.Booking;
@@ -60,6 +61,7 @@ class BookingWriter {
     private final TossPaymentIntentRepository paymentIntents;
     private final TossIntentStateWriter paymentIntentWriter;
     private final TossPaymentsProperties tossProperties;
+    private final MerchantService merchants;
     private final SecureRandom random = new SecureRandom();
 
     /**
@@ -247,7 +249,9 @@ class BookingWriter {
      * @return 결제 의도 번호
      */
     private String openPayment(Booking booking) {
-        String problem = tossProperties.clientKeyProblem();
+        // 시간을 등록할 때 이미 막지만, 등록한 뒤에 결제를 받을 수 없게 된 고객사도 있을 수 있다.
+        String problem = merchants.canTakePayments(booking.getTenantId()) ? tossProperties.clientKeyProblem()
+                : "tenant " + booking.getTenantId() + " has no payment account";
         if (problem != null) {
             log.error("Checkout is unavailable: {}", problem);
             throw new ApiProblemException(ApiErrorCode.PAYMENT_NOT_CONFIGURED,

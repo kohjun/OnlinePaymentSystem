@@ -622,7 +622,8 @@ public class DistributionReadinessService {
         String detail = !requireTenantIsolation
                 ? "Tenant isolation is not required for this distribution mode."
                 : singleTenantBoundary
-                        ? "Single-tenant deployment is pinned to an allowed tenant and authenticated tenant claim."
+                        ? "Single-tenant deployment is pinned to an allowed tenant and authenticated tenant claim. "
+                                + "Other merchants registered by its administrators only reach the booking API and screen."
                         : multiTenantBoundary
                                 ? "Multi-tenant deployment uses database RLS and matching JWT tenant/partner claims."
                                 : "Choose SINGLE_TENANT with an allowed tenant and JWT tenant claim, or enable verified MULTI_TENANT_RLS isolation.";
