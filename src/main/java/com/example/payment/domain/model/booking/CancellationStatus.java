@@ -6,5 +6,10 @@ public enum CancellationStatus {
     PROCESSING,
     COMPLETED,
     REJECTED,
-    FAILED
+    FAILED;
+
+    /** 승인이나 환불 결과를 기다리는 상태. */
+    public boolean isPending() {
+        return this == AWAITING_APPROVAL || this == PROCESSING;
+    }
 }

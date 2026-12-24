@@ -126,7 +126,7 @@ class ApiV1CatalogIntegrationTest extends ApiV1IntegrationTestSupport {
     void routesOutsideTheContractAreNotOpenToAnyKey() {
         assertProblem(get("/offerings/pottery", server), 404, "RESOURCE_NOT_FOUND");
         assertProblem(call(HttpMethod.DELETE, "/slots/slot-1", server, null), 404, "RESOURCE_NOT_FOUND");
-        assertProblem(call(HttpMethod.POST, "/bookings/any/cancellation", server, "{}"), 404, "RESOURCE_NOT_FOUND");
+        assertProblem(call(HttpMethod.DELETE, "/bookings/any/cancellation", server, null), 404, "RESOURCE_NOT_FOUND");
     }
 
     // 다른 고객사
