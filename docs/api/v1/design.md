@@ -114,16 +114,24 @@ stateDiagram-v2
 | `GET /api/admin/api-keys` | 고객사의 키 목록. 원문 대신 끝 네 글자(`hint`)만 있다. |
 | `POST /api/admin/api-keys/{apiKeyId}/revoke` | 폐기. 다음 요청부터 바로 거절된다. |
 
-키 발급과 폐기, 취소 결정은 관리자로 로그인하면 웹 화면의 "예약 관리"에서 할 수 있다. 승인을 기다리는 취소 요청이 있으면 머리글의 "예약 관리"
-버튼에 건수가 보인다. 30초마다 새로 세며, 화면을 열어 두지 않은 사업자에게 이메일이나 문자로 알리는 기능은 없다. 화면이 쓰는 취소 주소는
-아래와 같고, 화면 전용이라 `openapi.yaml`에는 넣지 않는다.
+키 발급과 폐기, 예약 조회, 취소 결정, 예약 상품과 시간 등록은 관리자로 로그인하면 웹 화면의 "예약 관리"에서 할 수 있다. 승인을 기다리는 취소
+요청이 있으면 머리글의 "예약 관리" 버튼에 건수가 보인다. 30초마다 새로 세며, 화면을 열어 두지 않은 사업자에게 이메일이나 문자로 알리는 기능은
+없다. 화면이 쓰는 나머지 주소는 아래와 같고, 화면 전용이라 `openapi.yaml`에는 넣지 않는다.
 
 | 요청 | 내용 |
 | --- | --- |
 | `GET /api/admin/bookings/cancellations/summary` | 승인을 기다리는 취소 요청 수(`awaitingApproval`) |
-| `GET /api/admin/bookings?cancellationStatus=…` | 최근 취소 요청이 그 상태인 예약 목록. 50개씩, 다음 쪽은 `cursor`. 고객 연락처가 들어 있다. |
+| `GET /api/admin/bookings` | 예약 목록. 최근에 들어온 예약부터 50개씩, 다음 쪽은 `cursor`. `status`, `slotId`, `cancellationStatus`(최근 취소 요청의 상태)로 좁힌다. 고객 연락처가 들어 있다. |
 | `POST /api/admin/bookings/{bookingId}/cancellation/approve` | 승인하고 환불을 시작한다. |
 | `POST /api/admin/bookings/{bookingId}/cancellation/reject` | 거절한다. `reason`(200자 이하)이 필요하고, 예약을 읽는 키에도 보인다. |
+| `GET /api/admin/offerings` | 등록한 예약 상품 전부 |
+| `PUT /api/admin/offerings/{offeringId}?updatedAt=…` | 예약 상품을 등록하거나 바꾼다. 본문은 v1의 PUT과 같다. |
+| `GET /api/admin/slots?from=…` | `from`부터 시작하는 시간. 판매를 멈췄거나 매진됐거나 마감된 시간도 나오고, `status`는 마감이 지났어도 등록한 값이다. 정원(`capacity`)이 들어 있다. 50개씩, 다음 쪽은 `cursor`. `offeringId`로 좁힌다. |
+| `PUT /api/admin/slots/{slotId}?updatedAt=…` | 시간을 등록하거나 바꾼다. 본문은 v1의 PUT과 같다. |
+
+두 PUT의 `updatedAt`은 고치기 전에 읽은 값이다. 그사이 다른 관리자나 사업자의 서버가 바꿨으면 `409 EDIT_CONFLICT`로 거절해, 화면이 모르고 덮어쓰지
+않게 한다. 새로 등록할 때는 보내지 않으며, 이미 있는 식별자면 같은 오류로 거절한다. 화면에서 등록한 상품과 시간의 식별자는 화면이 만든 UUID다. v1의
+PUT은 사업자의 서버가 기준이므로 이런 확인 없이 덮어쓴다.
 
 - 예약만 맡는 사업자용 권한은 따로 없다. 관리자(`ADMIN`)는 기존 마켓의 운영 관리도 함께 쓸 수 있으므로, 고객사가 둘 이상이 되기 전에 나눠야 한다.
 - 화면은 요청이 들어온 취소만 다룬다. 요청 없이 사업자가 먼저 취소하거나 실패한 환불을 다시 시도하려면 `cancellations:approve`가 있는 키나

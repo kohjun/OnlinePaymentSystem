@@ -6,6 +6,7 @@ import com.example.payment.application.service.booking.BookingQuery;
 import com.example.payment.application.service.booking.BookingService;
 import com.example.payment.application.service.booking.BookingView;
 import com.example.payment.application.service.booking.PageCursor;
+import com.example.payment.domain.model.booking.BookingStatus;
 import com.example.payment.domain.model.booking.CancellationStatus;
 import com.example.payment.infrastructure.security.AuthorizationGuard;
 import com.example.payment.infrastructure.security.SecurityAuditService;
@@ -20,7 +21,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 사업자가 예약 관리 화면에서 취소 요청을 보고 결정하는 주소. 화면만 쓰므로 v1 계약에는 넣지 않는다. API 키가 아니라
+ * 사업자가 예약 관리 화면에서 예약을 보고 취소 요청을 결정하는 주소. 화면만 쓰므로 v1 계약에는 넣지 않는다. API 키가 아니라
  * 관리자 로그인으로 부르고, 고객사는 API 키 관리처럼 관리자가 요청한 고객사다.
  */
 @RestController
@@ -40,16 +41,19 @@ class AdminBookingController {
     }
 
     @GetMapping
-    BookingPageResponse list(@RequestParam(required = false) String cancellationStatus,
+    BookingPageResponse list(@RequestParam(required = false) String slotId,
+                             @RequestParam(required = false) String status,
+                             @RequestParam(required = false) String cancellationStatus,
                              @RequestParam(required = false) String cursor) {
         BookingCaller operator = operator();
         FieldErrors errors = new FieldErrors();
-        CancellationStatus status = errors.choice("cancellationStatus",
-                errors.required("cancellationStatus", cancellationStatus), CancellationStatus.class);
+        errors.externalId("slotId", slotId);
+        BookingStatus bookingStatus = errors.choice("status", status, BookingStatus.class);
+        CancellationStatus cancellation = errors.choice("cancellationStatus", cancellationStatus, CancellationStatus.class);
         PageCursor before = errors.cursor("cursor", cursor);
         errors.throwIfAny();
         return BookingPageResponse.of(bookings.list(operator,
-                new BookingQuery(null, null, null, status, before, PAGE_SIZE)), true);
+                new BookingQuery(null, slotId, bookingStatus, cancellation, before, PAGE_SIZE)), true);
     }
 
     @GetMapping("/cancellations/summary")

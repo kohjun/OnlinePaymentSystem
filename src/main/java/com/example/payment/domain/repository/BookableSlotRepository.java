@@ -15,8 +15,8 @@ import java.util.Optional;
 
 public interface BookableSlotRepository extends JpaRepository<BookableSlot, BookableSlot.Key> {
 
-    /** 시간과, 다른 테이블에 있는 이름·가격·잔여 수량. */
-    record SlotRow(BookableSlot slot, String title, BigDecimal unitPrice, Integer availableQuantity) {
+    /** 시간과, 다른 테이블에 있는 이름·가격·정원·잔여 수량. */
+    record SlotRow(BookableSlot slot, String title, BigDecimal unitPrice, Integer capacity, Integer availableQuantity) {
     }
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -30,7 +30,7 @@ public interface BookableSlotRepository extends JpaRepository<BookableSlot, Book
 
     @Query("""
             SELECT new com.example.payment.domain.repository.BookableSlotRepository$SlotRow(
-                s, o.title, p.price, i.availableQuantity)
+                s, o.title, p.price, i.totalQuantity, i.availableQuantity)
             FROM BookableSlot s
             JOIN BookableOffering o ON o.tenantId = s.tenantId AND o.offeringId = s.offeringId
             JOIN Product p ON p.id = s.productId
@@ -48,7 +48,7 @@ public interface BookableSlotRepository extends JpaRepository<BookableSlot, Book
      */
     @Query("""
             SELECT new com.example.payment.domain.repository.BookableSlotRepository$SlotRow(
-                s, o.title, p.price, i.availableQuantity)
+                s, o.title, p.price, i.totalQuantity, i.availableQuantity)
             FROM BookableSlot s
             JOIN BookableOffering o ON o.tenantId = s.tenantId AND o.offeringId = s.offeringId
             JOIN Product p ON p.id = s.productId
@@ -72,4 +72,23 @@ public interface BookableSlotRepository extends JpaRepository<BookableSlot, Book
                                @Param("titlePattern") String titlePattern,
                                @Param("minAvailable") int minAvailable,
                                Limit limit);
+
+    /** 판매를 멈췄거나 매진됐거나 지난 시간까지 모두 읽는다. 순서와 첫 페이지를 읽는 방법은 {@link #findBookable}과 같다. */
+    @Query("""
+            SELECT new com.example.payment.domain.repository.BookableSlotRepository$SlotRow(
+                s, o.title, p.price, i.totalQuantity, i.availableQuantity)
+            FROM BookableSlot s
+            JOIN BookableOffering o ON o.tenantId = s.tenantId AND o.offeringId = s.offeringId
+            JOIN Product p ON p.id = s.productId
+            JOIN Inventory i ON i.productId = s.productId
+            WHERE s.tenantId = :tenantId
+              AND (s.startsAt > :afterStart OR (s.startsAt = :afterStart AND s.slotId > :afterSlotId))
+              AND (:offeringId = '' OR s.offeringId = :offeringId)
+            ORDER BY s.startsAt, s.slotId
+            """)
+    List<SlotRow> findRegistered(@Param("tenantId") String tenantId,
+                                 @Param("afterStart") Instant afterStart,
+                                 @Param("afterSlotId") String afterSlotId,
+                                 @Param("offeringId") String offeringId,
+                                 Limit limit);
 }

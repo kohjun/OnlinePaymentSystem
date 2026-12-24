@@ -458,13 +458,23 @@ export interface AdminOperationsAudit {
 
 export type BookingCancellationStatus = 'AWAITING_APPROVAL' | 'PROCESSING' | 'COMPLETED' | 'REJECTED' | 'FAILED';
 
-/** 취소를 요청한 적이 있는 예약. 시각은 모두 예약한 곳의 시간대로 적혀 있다. */
+export type BookingStatus = 'HELD' | 'AWAITING_PAYMENT' | 'PAYMENT_PROCESSING' | 'CONFIRMED' | 'PAYMENT_FAILED'
+  | 'EXPIRED' | 'RELEASED' | 'CANCELLED';
+
+/** 시각은 모두 예약한 곳의 시간대로 적혀 있다. */
 export interface AdminBooking {
   bookingId: string;
+  status: BookingStatus;
   slot: { slotId: string; title: string; startsAt: string; endsAt: string };
   quantity: number;
+  totalPrice: { amount: number };
+  /** 이름과 연락처는 고객이 결제 페이지에 입력한 뒤에 있다. */
   customer: { reference: string; name?: string; phone?: string };
-  cancellation: {
+  /** 아직 결제하지 않은 예약에만 있다. */
+  expiresAt?: string;
+  createdAt: string;
+  /** 취소를 요청한 적이 있으면 있다. */
+  cancellation?: {
     status: BookingCancellationStatus;
     refund: { amount: number };
     reason?: string;
@@ -473,9 +483,54 @@ export interface AdminBooking {
   };
 }
 
-export interface AdminBookingPage {
-  items: AdminBooking[];
+/** 취소를 요청한 적이 있는 예약 */
+export type CancelledBooking = AdminBooking & { cancellation: NonNullable<AdminBooking['cancellation']> };
+
+/** 전체 개수 없이 다음 쪽만 이어 읽는 목록. */
+export interface CursorPage<T> {
+  items: T[];
   nextCursor?: string;
+}
+
+export interface AdminBookingQuery {
+  status?: BookingStatus;
+  slotId?: string;
+  cursor?: string;
+}
+
+export interface OfferingInput {
+  title: string;
+  description?: string;
+}
+
+/** 예약 API로 파는 상품. 마켓플레이스의 상품과는 다르다. */
+export interface AdminOffering extends OfferingInput {
+  offeringId: string;
+  updatedAt: string;
+}
+
+export interface SlotInput {
+  offeringId: string;
+  startsAt: string;
+  endsAt: string;
+  timeZone: string;
+  status: 'OPEN' | 'CLOSED';
+  unitPrice: { amount: number; currency: 'KRW' };
+  capacity: number;
+  maxQuantityPerBooking: number;
+  /** 보낼 때 생략하면 시작 시각이다. */
+  salesEndAt?: string;
+  /** 없으면 고객이 취소를 요청할 수 없다. */
+  refundableUntil?: string;
+}
+
+/** 시각은 모두 {@code timeZone}의 시각으로 적혀 있다. */
+export interface AdminSlot extends SlotInput {
+  slotId: string;
+  title: string;
+  availableQuantity: number;
+  salesEndAt: string;
+  updatedAt: string;
 }
 
 export type ApiKeyKind = 'SERVER' | 'AGENT';

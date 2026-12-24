@@ -1,13 +1,20 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
-import { CalendarX, CheckCircle2, ChevronLeft, Copy, KeyRound, Loader2, Plus, RefreshCw, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CalendarCheck, CalendarX, CheckCircle2, ChevronLeft, Copy, KeyRound, Loader2, Plus, RefreshCw, Store, X } from 'lucide-react';
 import { ApiError, api } from './api';
+import { BookingCatalog } from './BookingCatalog';
+import { Dialog, PagedList, usePages, type Notify, type PanelProps } from './bookingAdminParts';
 import { formatMoney } from './EventCard';
 import { formatPeriod, formatTime } from './pay/slotTime';
-import type { AdminBooking, AdminBookingPage, ApiKey, ApiKeyKind, BookingCancellationStatus } from './types';
+import type { AdminBooking, AdminSlot, ApiKey, ApiKeyKind, BookingCancellationStatus, BookingStatus, CancelledBooking } from './types';
 
-type Notify = (message: string, tone?: 'success' | 'error' | 'info') => void;
-/** version이 바뀌면 목록을 다시 읽는다. */
-type PanelProps = { version: number; notify: Notify };
+
+type View = 'BOOKINGS' | 'CANCELLATIONS' | 'CATALOG' | 'KEYS';
+const tabs = [
+  { view: 'BOOKINGS', label: '예약 목록', icon: CalendarCheck },
+  { view: 'CANCELLATIONS', label: '취소 요청', icon: CalendarX },
+  { view: 'CATALOG', label: '상품과 시간', icon: Store },
+  { view: 'KEYS', label: 'API 키', icon: KeyRound }
+] as const;
 
 /** @param waiting 승인을 기다리는 취소 요청 수. 아직 모르면 없다 */
 export function BookingAdmin({ waiting, refreshWaiting, close, notify }: {
@@ -16,7 +23,10 @@ export function BookingAdmin({ waiting, refreshWaiting, close, notify }: {
   close: () => void;
   notify: Notify;
 }) {
-  const [view, setView] = useState<'CANCELLATIONS' | 'KEYS'>('CANCELLATIONS');
+  // 처리할 취소 요청이 있으면 그것부터 보여준다.
+  const [view, setView] = useState<View>(waiting ? 'CANCELLATIONS' : 'BOOKINGS');
+  /** 예약 목록을 이 시간의 예약만으로 좁힌다. */
+  const [slot, setSlot] = useState<AdminSlot>();
   const [version, setVersion] = useState(0);
 
   function refresh() {
@@ -27,40 +37,73 @@ export function BookingAdmin({ waiting, refreshWaiting, close, notify }: {
   return <section className="admin-view">
     <header className="admin-view__header">
       <button className="icon-button" onClick={close} title="마켓으로"><ChevronLeft /></button>
-      <div><h1>예약 관리</h1><p>예약 API로 들어온 취소 요청을 처리하고 API 키를 관리합니다.</p></div>
+      <div><h1>예약 관리</h1><p>예약 API로 받는 예약과 취소 요청, 판매할 시간과 API 키를 관리합니다.</p></div>
       <button className="icon-button" onClick={refresh} title="새로고침"><RefreshCw /></button>
     </header>
     <nav className="seller-tabs admin-tabs" aria-label="예약 관리 메뉴">
-      <button aria-current={view === 'CANCELLATIONS' ? 'page' : undefined} onClick={() => setView('CANCELLATIONS')}><CalendarX />취소 요청{Boolean(waiting) && ` ${waiting}`}</button>
-      <button aria-current={view === 'KEYS' ? 'page' : undefined} onClick={() => setView('KEYS')}><KeyRound />API 키</button>
+      {tabs.map(({ view: value, label, icon: Icon }) => <button key={value} aria-current={view === value ? 'page' : undefined}
+        onClick={() => { setView(value); setSlot(undefined); }}><Icon />{label}{value === 'CANCELLATIONS' && Boolean(waiting) && ` ${waiting}`}</button>)}
     </nav>
-    {view === 'CANCELLATIONS'
-      ? <Cancellations version={version} waiting={waiting} notify={notify} onDecided={refresh} />
-      : <ApiKeys version={version} notify={notify} />}
+    {view === 'BOOKINGS' && <Bookings version={version} slot={slot} showAll={() => setSlot(undefined)} notify={notify} />}
+    {view === 'CANCELLATIONS' && <Cancellations version={version} waiting={waiting} notify={notify} onDecided={refresh} />}
+    {view === 'CATALOG' && <BookingCatalog version={version} notify={notify} showBookings={chosen => { setSlot(chosen); setView('BOOKINGS'); }} />}
+    {view === 'KEYS' && <ApiKeys version={version} notify={notify} />}
   </section>;
 }
 
-/** @param close 없으면 버튼으로만 닫을 수 있다 */
-function Dialog({ title, about, busy = false, close, submit, children }: {
-  title: string;
-  about?: string;
-  busy?: boolean;
-  close?: () => void;
-  submit: () => void;
-  children: ReactNode;
-}) {
-  const titleId = useId();
-  return <div className="modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !busy) close?.(); }}>
-    <section className="modal admin-action-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-      <form onSubmit={event => { event.preventDefault(); submit(); }}>
-        <header>
-          <div>{about && <span>{about}</span>}<h2 id={titleId}>{title}</h2></div>
-          {close && <button type="button" className="icon-button" disabled={busy} onClick={close} title="닫기"><X /></button>}
-        </header>
-        {children}
-      </form>
-    </section>
-  </div>;
+const bookingFilters: Array<{ value?: BookingStatus; label: string }> = [
+  { value: 'CONFIRMED', label: '예약 확정' },
+  { value: 'AWAITING_PAYMENT', label: '결제 대기' },
+  { value: 'PAYMENT_PROCESSING', label: '결제 확인 중' },
+  { value: 'HELD', label: '선점 중' },
+  { value: 'CANCELLED', label: '취소됨' },
+  { value: 'PAYMENT_FAILED', label: '결제 실패' },
+  { value: 'EXPIRED', label: '기한 지남' },
+  { value: 'RELEASED', label: '선점 해제' },
+  { label: '전체' }
+];
+
+/** @param slot 있으면 이 시간의 예약만 보여준다 */
+function Bookings({ version, slot, showAll, notify }: PanelProps & { slot?: AdminSlot; showAll: () => void }) {
+  const [status, setStatus] = useState<BookingStatus | undefined>('CONFIRMED');
+  const pages = usePages(`${status} ${slot?.slotId}`, version,
+    cursor => api.adminBookings({ status, slotId: slot?.slotId, cursor }), notify);
+
+  return <>
+    <div className="booking-toolbar">
+      {slot && <div className="booking-slot-filter">
+        <div><strong>{slot.title}</strong><span>{formatPeriod(slot.startsAt, slot.endsAt)}</span></div>
+        <button className="secondary-button" onClick={showAll}><X />모든 시간 보기</button>
+      </div>}
+      <div className="chip-group" role="group" aria-label="예약 상태">
+        {bookingFilters.map(item => <button key={item.label} type="button" aria-pressed={status === item.value}
+          onClick={() => setStatus(item.value)}>{item.label}</button>)}
+      </div>
+      <p>최근에 들어온 예약부터 보여줍니다.</p>
+    </div>
+    <PagedList name="예약을" pages={pages} empty={<><CalendarCheck /><strong>해당하는 예약이 없습니다</strong></>}>
+      {booking => <BookingItem key={booking.bookingId} booking={booking} />}
+    </PagedList>
+  </>;
+}
+
+function BookingItem({ booking }: { booking: AdminBooking }) {
+  const { slot, customer, cancellation } = booking;
+  const cancellationLabel = cancellation && cancellationFilters.find(item => item.value === cancellation.status)!.label;
+  return <article>
+    <header>
+      <div><strong>{slot.title}</strong><small>{formatPeriod(slot.startsAt, slot.endsAt)} · {booking.quantity}명</small></div>
+      <div><span>{bookingFilters.find(item => item.value === booking.status)!.label}</span><strong>{formatMoney(booking.totalPrice.amount)}</strong></div>
+    </header>
+    <dl>
+      <div><dt>고객</dt><dd>{customer.name ? `${customer.name} · ${customer.phone}` : '연락처를 아직 받지 않음'}</dd></div>
+      <div><dt>예약이 들어온 시각</dt><dd>{formatTime(booking.createdAt)}</dd></div>
+      {booking.expiresAt && <div><dt>결제 기한</dt><dd>{formatTime(booking.expiresAt)}</dd></div>}
+      <div><dt>예약 번호</dt><dd>{booking.bookingId}</dd></div>
+      <div><dt>고객 구분값</dt><dd>{customer.reference}</dd></div>
+      {cancellationLabel && <div><dt>취소 요청</dt><dd>{cancellationLabel}</dd></div>}
+    </dl>
+  </article>;
 }
 
 const cancellationFilters: Array<{ value: BookingCancellationStatus; label: string; hint: string; empty: string }> = [
@@ -73,53 +116,29 @@ const cancellationFilters: Array<{ value: BookingCancellationStatus; label: stri
 
 function Cancellations({ version, waiting, notify, onDecided }: PanelProps & { waiting?: number; onDecided: () => void }) {
   const [status, setStatus] = useState<BookingCancellationStatus>('AWAITING_APPROVAL');
-  const [page, setPage] = useState<AdminBookingPage>();
-  const [failed, setFailed] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [decision, setDecision] = useState<{ booking: AdminBooking; approve: boolean }>();
+  const [decision, setDecision] = useState<{ booking: CancelledBooking; approve: boolean }>();
   const filter = cancellationFilters.find(item => item.value === status)!;
 
-  useEffect(() => {
-    let stale = false;
-    setFailed(false);
-    api.adminBookings(status)
-      .then(next => { if (!stale) setPage(next); })
-      .catch(error => { if (!stale) { setFailed(true); notify((error as Error).message, 'error'); } });
-    return () => { stale = true; };
-  }, [status, version, waiting, notify]);
-
-  async function loadMore() {
-    if (!page?.nextCursor) return;
-    setLoadingMore(true);
-    try {
-      const next = await api.adminBookings(status, page.nextCursor);
-      // 읽는 사이에 조건을 바꾸거나 새로 읽었으면 이어 붙이지 않는다.
-      setPage(current => current === page ? { ...next, items: [...page.items, ...next.items] } : current);
-    } catch (error) { notify((error as Error).message, 'error'); }
-    finally { setLoadingMore(false); }
-  }
+  const pages = usePages(status, `${version} ${waiting}`,
+    cursor => api.cancelledBookings(status, cursor), notify);
 
   return <>
     <div className="booking-toolbar">
       <div className="chip-group" role="group" aria-label="취소 상태">
         {cancellationFilters.map(item => <button key={item.value} type="button" aria-pressed={status === item.value}
-          onClick={() => { if (status !== item.value) { setStatus(item.value); setPage(undefined); } }}>{item.label}</button>)}
+          onClick={() => setStatus(item.value)}>{item.label}</button>)}
       </div>
       <p>{filter.hint}</p>
     </div>
-    {!page ? (failed
-      ? <div className="admin-empty"><strong>취소 요청을 불러오지 못했습니다</strong></div>
-      : <div className="content-state"><Loader2 className="spin" />취소 요청을 불러오는 중입니다</div>)
-      : page.items.length === 0 ? <div className="admin-empty"><CheckCircle2 /><strong>{filter.empty}</strong></div>
-        : <div className="admin-item-list booking-list">{page.items.map(booking =>
-          <CancellationItem key={booking.bookingId} booking={booking} decide={approve => setDecision({ booking, approve })} />)}</div>}
-    {page?.nextCursor && <div className="booking-more"><button className="secondary-button" disabled={loadingMore} onClick={() => void loadMore()}>더 보기</button></div>}
+    <PagedList name="취소 요청을" pages={pages} empty={<><CheckCircle2 /><strong>{filter.empty}</strong></>}>
+      {booking => <CancellationItem key={booking.bookingId} booking={booking} decide={approve => setDecision({ booking, approve })} />}
+    </PagedList>
     {decision && <DecisionDialog {...decision} notify={notify} close={() => setDecision(undefined)}
       onDecided={() => { setDecision(undefined); onDecided(); }} />}
   </>;
 }
 
-function CancellationItem({ booking, decide }: { booking: AdminBooking; decide: (approve: boolean) => void }) {
+function CancellationItem({ booking, decide }: { booking: CancelledBooking; decide: (approve: boolean) => void }) {
   const { slot, customer, cancellation } = booking;
   return <article>
     <header>
@@ -142,7 +161,7 @@ function CancellationItem({ booking, decide }: { booking: AdminBooking; decide: 
 }
 
 function DecisionDialog({ booking, approve, notify, close, onDecided }: {
-  booking: AdminBooking;
+  booking: CancelledBooking;
   approve: boolean;
   notify: Notify;
   close: () => void;

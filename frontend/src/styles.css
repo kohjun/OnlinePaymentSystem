@@ -562,6 +562,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .booking-key-header > button { flex: 0 0 auto; }
 .booking-toolbar { display: grid; gap: 10px; margin-bottom: 14px; }
 .booking-toolbar p { margin: 0; color: var(--muted); font-size: 13px; }
+.booking-slot-filter { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border: 1px solid var(--line); background: var(--surface); }
+.booking-slot-filter strong, .booking-slot-filter span { display: block; overflow-wrap: anywhere; }
+.booking-slot-filter span { margin-top: 3px; color: var(--muted); font-size: 13px; }
+.booking-slot-filter button { flex: 0 0 auto; }
+.booking-catalog-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.booking-catalog-filter label { min-width: 0; color: #615649; font-size: 12px; font-weight: 700; }
+.booking-catalog-filter label > :is(select, input) { display: block; height: 40px; margin-top: 5px; border: 1px solid #c4b9aa; border-radius: 4px; background: var(--surface); padding: 0 10px; color: var(--ink); }
+.booking-catalog-filter select { width: 260px; max-width: 100%; }
+.booking-toolbar .booking-catalog-about { overflow-wrap: anywhere; white-space: pre-wrap; }
 .booking-list { border-top: 2px solid var(--ink); background: var(--surface); }
 .admin-item-list.booking-list article header :is(span, small), .booking-list dt { font-size: 12px; }
 .booking-list dd { font-size: 13px; }
@@ -571,7 +580,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .admin-item-list .booking-list__inactive header strong { color: var(--muted); }
 .booking-more { display: flex; justify-content: center; margin-top: 16px; }
 .admin-action-modal label small { color: var(--muted); font-size: 12px; font-weight: 400; }
-.admin-action-modal label > input:not([type="radio"], [type="checkbox"]) { width: 100%; height: 40px; border: 1px solid #c4b9aa; border-radius: 4px; background: var(--surface); padding: 8px; }
+.admin-action-modal label > :is(select, input:not([type="radio"], [type="checkbox"])) { width: 100%; height: 40px; border: 1px solid #c4b9aa; border-radius: 4px; background: var(--surface); padding: 8px; }
+.admin-action-modal label > :is(select, input):disabled { background: #f2ede6; color: var(--muted); }
+.booking-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
+.booking-form-row:has([type="datetime-local"]) { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.admin-action-modal .form-problem { background: #fbeae6; color: var(--red); }
 .admin-action-modal .issued-key { font-family: ui-monospace, monospace; font-size: 12px; }
 .admin-action-modal { max-height: calc(100vh - 40px); overflow-y: auto; }
 .admin-action-modal > form { display: grid; gap: 15px; min-width: 0; }

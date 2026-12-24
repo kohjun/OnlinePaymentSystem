@@ -354,6 +354,102 @@ class ApiV1CatalogIntegrationTest extends ApiV1IntegrationTestSupport {
         assertStock("slot-1", 8, 6, 0);
     }
 
+    // 예약 관리 화면
+
+    @Test
+    void merchantRegistersAndChangesTheCatalogOnTheScreen() {
+        Map<String, Object> pottery = onScreen(HttpMethod.PUT, "/offerings/pottery",
+                Map.of("title", "도자기 클래스", "description", "물레 체험")).getBody();
+        assertEquals(Set.of("offeringId", "title", "description", "updatedAt"), pottery.keySet());
+        ResponseEntity<Map> created = onScreen(HttpMethod.PUT, "/slots/slot-1", slot("pottery"));
+        assertEquals(200, created.getStatusCode().value());
+        assertEquals(Set.of("slotId", "offeringId", "title", "startsAt", "endsAt", "timeZone", "status", "unitPrice",
+                "capacity", "availableQuantity", "maxQuantityPerBooking", "salesEndAt", "updatedAt"), created.getBody().keySet());
+        assertStock("slot-1", 10, 10, 0);
+        assertEquals("도자기 클래스", get("/slots/slot-1", agent).getBody().get("title"));
+
+        hold("slot-1", 3);
+        Map<String, Object> smaller = with(slot("pottery"), "capacity", 5);
+        Map<String, Object> changed = onScreen(HttpMethod.PUT, "/slots/slot-1?updatedAt=" + created.getBody().get("updatedAt"),
+                with(smaller, "status", "CLOSED")).getBody();
+        assertEquals(List.of(5, 2, "CLOSED"),
+                List.of(changed.get("capacity"), changed.get("availableQuantity"), changed.get("status")));
+        assertStock("slot-1", 5, 2, 3);
+        assertProblem(onScreen(HttpMethod.PUT, "/slots/slot-1?updatedAt=" + changed.get("updatedAt"),
+                with(smaller, "capacity", 2)), 409, "SLOT_HAS_BOOKINGS");
+
+        // 화면을 연 뒤에 바뀐 내용은 모르고 덮어쓰지 않는다. 이미 있는 것을 새로 등록하지도 않는다.
+        for (Object stale : new Object[]{created.getBody().get("updatedAt"), null}) {
+            assertProblem(onScreen(HttpMethod.PUT, "/slots/slot-1" + (stale != null ? "?updatedAt=" + stale : ""),
+                    slot("pottery")), 409, "EDIT_CONFLICT");
+        }
+        assertEquals(200, putOffering(server, "pottery", "서버가 바꾼 이름").getStatusCode().value());
+        assertProblem(onScreen(HttpMethod.PUT, "/offerings/pottery?updatedAt=" + pottery.get("updatedAt"),
+                Map.of("title", "화면이 바꾼 이름")), 409, "EDIT_CONFLICT");
+        assertProblem(onScreen(HttpMethod.PUT, "/offerings/unknown?updatedAt=" + pottery.get("updatedAt"),
+                Map.of("title", "없는 상품")), 409, "EDIT_CONFLICT");
+        assertStock("slot-1", 5, 2, 3);
+        assertEquals(List.of("서버가 바꾼 이름"), ((List<Map<String, Object>>) rest.exchange("/api/admin/offerings",
+                HttpMethod.GET, new HttpEntity<>(signedInHeaders(tenant, "ADMIN")), List.class).getBody())
+                .stream().map(offering -> offering.get("title")).toList());
+        assertEquals(List.of("BOOKING_OFFERING_SAVED", "BOOKING_SLOT_SAVED", "BOOKING_SLOT_SAVED"), jdbc.queryForList(
+                "select action from security_audit_events where actor_id = ? and outcome = 'GRANTED' order by created_at",
+                String.class, "USER-" + runId));
+    }
+
+    @Test
+    void screenAlsoShowsSlotsThatCannotBeBooked() {
+        putOffering(server, "pottery", "도자기 클래스");
+        putOffering(server, "concert", "재즈 공연");
+        OffsetDateTime now = OffsetDateTime.now(SEOUL).truncatedTo(ChronoUnit.HOURS);
+        putSlot(server, "past", at(slot("pottery"), now.minusDays(3)));
+        putSlot(server, "closed", with(at(slot("concert"), now.plusDays(1)), "status", "CLOSED"));
+        putSlot(server, "full", with(at(slot("pottery"), now.plusDays(2)), "capacity", 1));
+        hold("full", 1);
+
+        String from = "from=" + now.minusDays(3).toInstant();
+        assertEquals(List.of("past", "closed", "full"), slotIds(onScreen(HttpMethod.GET, "/slots?" + from, null)));
+        assertEquals(List.of("past", "full"), slotIds(onScreen(HttpMethod.GET, "/slots?offeringId=pottery&" + from, null)));
+        ResponseEntity<Map> upcoming = onScreen(HttpMethod.GET, "/slots?from=" + now.toInstant(), null);
+        assertEquals(List.of("closed", "full"), slotIds(upcoming));
+        // 마감이 지난 시간도 사업자가 정한 상태를 보여준다. 그대로 저장해도 판매 중지로 바뀌지 않아야 한다.
+        assertEquals("OPEN", ((List<Map<String, Object>>) onScreen(HttpMethod.GET, "/slots?" + from, null)
+                .getBody().get("items")).get(0).get("status"));
+        assertInvalid(onScreen(HttpMethod.GET, "/slots", null), "from");
+
+        // 한 쪽을 넘는 시간은 커서로 이어 읽는다.
+        for (int i = 10; i < 60; i++) {
+            putSlot(server, "many-" + i, at(slot("concert"), now.plusDays(4)));
+        }
+        ResponseEntity<Map> first = onScreen(HttpMethod.GET, "/slots?from=" + now.toInstant(), null);
+        assertEquals(50, slotIds(first).size());
+        ResponseEntity<Map> second = onScreen(HttpMethod.GET,
+                "/slots?from=" + now.toInstant() + "&cursor=" + first.getBody().get("nextCursor"), null);
+        assertEquals(List.of("many-58", "many-59"), slotIds(second));
+        assertFalse(second.getBody().containsKey("nextCursor"));
+    }
+
+    @Test
+    void catalogScreenIsOnlyForAdministratorsOfTheMerchant() {
+        putOffering(server, "pottery", "도자기 클래스");
+        putSlot(server, "slot-1", slot("pottery"));
+        String slots = "/slots?from=" + Instant.now();
+
+        for (String role : List.of("CUSTOMER", "SELLER")) {
+            assertEquals(403, onScreen(tenant, role, HttpMethod.GET, slots, null).getStatusCode().value());
+            assertEquals(403, onScreen(tenant, role, HttpMethod.PUT, "/slots/slot-2", slot("pottery")).getStatusCode().value());
+            assertEquals(403, onScreen(tenant, role, HttpMethod.PUT, "/offerings/new", Map.of("title", "이름")).getStatusCode().value());
+        }
+        assertEquals(401, rest.exchange("/api/admin" + slots, HttpMethod.GET, json(server, null), String.class)
+                .getStatusCode().value());
+        assertEquals(List.of(), slotIds(onScreen(otherTenant, "ADMIN", HttpMethod.GET, slots, null)));
+        // 다른 고객사의 상품에는 시간을 넣을 수 없다.
+        assertProblem(onScreen(otherTenant, "ADMIN", HttpMethod.PUT, "/slots/slot-1", slot("pottery")),
+                404, "OFFERING_NOT_FOUND");
+        assertEquals(1, count("select count(*) from bookable_slots where slot_id = 'slot-1' and tenant_id in (?, ?)",
+                tenant, otherTenant));
+    }
+
     @Test
     void capacityFollowsStockThatOnlyRedisKnowsAbout() {
         putOffering(server, "pottery", "도자기 클래스");
@@ -384,6 +480,17 @@ class ApiV1CatalogIntegrationTest extends ApiV1IntegrationTestSupport {
         assertEquals(List.of(200, 200, 200, 200, 200, 201), slotStatuses);
         assertEquals(1, count("select count(*) from products where id in (select product_id from bookable_slots where tenant_id = ?)", tenant));
         assertStock("slot-1", 10, 10, 0);
+    }
+
+    /** 고객사의 관리자가 예약 관리 화면에서 보낸 요청 */
+    private ResponseEntity<Map> onScreen(HttpMethod method, String path, Object body) {
+        return onScreen(tenant, "ADMIN", method, path, body);
+    }
+
+    private ResponseEntity<Map> onScreen(String tenantId, String role, HttpMethod method, String path, Object body) {
+        HttpHeaders headers = signedInHeaders(tenantId, role);
+        headers.set("X-EverySale-Customer-Id", "USER-" + runId);
+        return rest.exchange("/api/admin" + path, method, new HttpEntity<>(body, headers), Map.class);
     }
 
     private List<Integer> sorted(List<Integer> values) {
